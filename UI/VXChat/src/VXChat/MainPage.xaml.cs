@@ -12,10 +12,11 @@ public sealed partial class MainPage : Page
     private double _spDragStartX;
     private double _spWidthAtDragStart;
 
-    private LayoutMode _currentMode = LayoutMode.Wide;
+    private AppLayoutMode _currentMode = AppLayoutMode.Wide;
+    private bool _layoutInitialized;
     private NarrowPanel _narrowActivePanel = NarrowPanel.Spaces;
 
-    private enum LayoutMode { Wide, Medium, Narrow }
+    private enum AppLayoutMode { Wide, Medium, Narrow }
     private enum NarrowPanel { Spaces, RoomList, Timeline }
 
     public MainPage()
@@ -57,17 +58,18 @@ public sealed partial class MainPage : Page
     private void OnPageSizeChanged(object sender, SizeChangedEventArgs e)
     {
         var width = e.NewSize.Width;
-        LayoutMode newMode;
+        AppLayoutMode newMode;
 
         if (width >= 1200)
-            newMode = LayoutMode.Wide;
+            newMode = AppLayoutMode.Wide;
         else if (width >= 800)
-            newMode = LayoutMode.Medium;
+            newMode = AppLayoutMode.Medium;
         else
-            newMode = LayoutMode.Narrow;
+            newMode = AppLayoutMode.Narrow;
 
-        if (newMode == _currentMode) return;
+        if (newMode == _currentMode && _layoutInitialized) return;
         _currentMode = newMode;
+        _layoutInitialized = true;
         ApplyLayoutMode();
     }
 
@@ -75,13 +77,13 @@ public sealed partial class MainPage : Page
     {
         switch (_currentMode)
         {
-            case LayoutMode.Wide:
+            case AppLayoutMode.Wide:
                 ApplyWideLayout();
                 break;
-            case LayoutMode.Medium:
+            case AppLayoutMode.Medium:
                 ApplyMediumLayout();
                 break;
-            case LayoutMode.Narrow:
+            case AppLayoutMode.Narrow:
                 ApplyNarrowLayout();
                 break;
         }
@@ -103,6 +105,7 @@ public sealed partial class MainPage : Page
         RoomListColumn.Width = new GridLength(260);
 
         DockAreaControl.SetThreadDockAllowed(true);
+        DockAreaControl.SetSingleTabMode(false);
     }
 
     private void ApplyMediumLayout()
@@ -121,12 +124,14 @@ public sealed partial class MainPage : Page
         RoomListColumn.Width = new GridLength(260);
 
         DockAreaControl.SetThreadDockAllowed(false);
+        DockAreaControl.SetSingleTabMode(false);
     }
 
     private void ApplyNarrowLayout()
     {
         // Single panel mode
         DockAreaControl.SetThreadDockAllowed(false);
+        DockAreaControl.SetSingleTabMode(true);
         _narrowActivePanel = NarrowPanel.Spaces;
         ApplyNarrowPanel();
     }
@@ -182,7 +187,18 @@ public sealed partial class MainPage : Page
 
     private void OnBackClicked(object sender, RoutedEventArgs e)
     {
-        if (_currentMode != LayoutMode.Narrow) return;
+        if (_currentMode != AppLayoutMode.Narrow) return;
+
+        // If viewing a thread tab, close it and return to the room tab first
+        if (_narrowActivePanel == NarrowPanel.Timeline && DataContext is BindableMainModel model)
+        {
+            var activeTab = model.ActiveTab;
+            if (activeTab is not null && (bool)(activeTab as dynamic).IsThread)
+            {
+                model.CloseActiveThreadTab.Execute(null);
+                return; // Stay on timeline, now showing the room tab
+            }
+        }
 
         _narrowActivePanel = _narrowActivePanel switch
         {
@@ -198,7 +214,7 @@ public sealed partial class MainPage : Page
     /// </summary>
     public void NavigateToRoomList()
     {
-        if (_currentMode != LayoutMode.Narrow) return;
+        if (_currentMode != AppLayoutMode.Narrow) return;
         _narrowActivePanel = NarrowPanel.RoomList;
         ApplyNarrowPanel();
     }
@@ -208,7 +224,7 @@ public sealed partial class MainPage : Page
     /// </summary>
     public void NavigateToTimeline()
     {
-        if (_currentMode != LayoutMode.Narrow) return;
+        if (_currentMode != AppLayoutMode.Narrow) return;
         _narrowActivePanel = NarrowPanel.Timeline;
         ApplyNarrowPanel();
     }

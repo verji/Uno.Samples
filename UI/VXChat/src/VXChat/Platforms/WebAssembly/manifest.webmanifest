@@ -1,0 +1,10 @@
+{
+  "background_color": "#1B1D21",
+  "description": "VXChat",
+  "display": "standalone",
+  "name": "VXChat",
+  "short_name": "VXChat",
+  "start_url": "/index.html",
+  "theme_color": "#1B1D21",
+  "scope": "/"
+}

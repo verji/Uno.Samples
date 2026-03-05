@@ -15,6 +15,7 @@ public sealed partial class DockArea : UserControl
     private double _rightWidthAtDragStart;
     private bool _rightDockVisible;
     private bool _threadDockAllowed = true;
+    private bool _singleTabMode;
     private readonly HashSet<string> _openThreadTabIds = new();
 
     public DockArea()
@@ -88,6 +89,15 @@ public sealed partial class DockArea : UserControl
         _threadDockAllowed = allowed;
         if (!allowed && _rightDockVisible)
             HideRightDock();
+    }
+
+    public void SetSingleTabMode(bool singleTab)
+    {
+        _singleTabMode = singleTab;
+        if (LeftTabStrip is not null)
+            LeftTabStrip.Visibility = singleTab ? Visibility.Collapsed : Visibility.Visible;
+        if (RightTabStrip is not null)
+            RightTabStrip.Visibility = singleTab ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void UpdateSpaceStateSplitterRatio()
@@ -208,13 +218,13 @@ public sealed partial class DockArea : UserControl
 
     // --- Drop on left dock (room drag from room list) ---
 
-    private void OnLeftDockDragOver(object sender, DragEventArgs e)
+    private void OnLeftDockDragOver(object sender, Microsoft.UI.Xaml.DragEventArgs e)
     {
         if (DragState.DraggedRoom is not null)
             e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Link;
     }
 
-    private void OnLeftDockDrop(object sender, DragEventArgs e)
+    private void OnLeftDockDrop(object sender, Microsoft.UI.Xaml.DragEventArgs e)
     {
         if (DragState.DraggedRoom is { } room && DataContext is BindableMainModel model)
         {
@@ -233,18 +243,28 @@ public sealed partial class DockArea : UserControl
 
     private void OnTabCloseClicked(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: TabItem tab } && DataContext is BindableMainModel model)
+        if (sender is not Button btn || DataContext is not BindableMainModel model) return;
+        var tab = (btn.Tag as TabItem) ?? (btn.DataContext as TabItem);
+        if (tab is not null)
             model.CloseTab.Execute(tab);
     }
 
-    private void OnThreadClicked(object sender, RoutedEventArgs e)
+    private void OnThreadHyperlinkClicked(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: TimelineEvent evt } && DataContext is BindableMainModel model)
+        if (sender is not FrameworkElement fe || DataContext is not BindableMainModel model) return;
+        var evt = fe.DataContext as TimelineEvent;
+        if (evt is null) return;
+
+        if (_threadDockAllowed)
         {
             model.OpenThread.Execute(evt);
             _openThreadTabIds.Add($"thread-{evt.Id}");
-            if (_threadDockAllowed)
-                ShowRightDock();
+            ShowRightDock();
+        }
+        else
+        {
+            // No right dock available — open thread as a tab in the left dock
+            model.OpenThreadAsTab.Execute(evt);
         }
     }
 
@@ -256,7 +276,9 @@ public sealed partial class DockArea : UserControl
 
     private void OnThreadTabCloseClicked(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: TabItem tab } && DataContext is BindableMainModel model)
+        if (sender is not Button btn || DataContext is not BindableMainModel model) return;
+        var tab = (btn.Tag as TabItem) ?? (btn.DataContext as TabItem);
+        if (tab is not null)
         {
             model.CloseThreadTab.Execute(tab);
             _openThreadTabIds.Remove(tab.Id);

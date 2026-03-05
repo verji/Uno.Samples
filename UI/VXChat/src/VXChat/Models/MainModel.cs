@@ -292,6 +292,31 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
         await ThreadTimeline.UpdateAsync(_ => msgs, ct);
     }
 
+    /// <summary>
+    /// Opens a thread as a tab in the main (left) tab strip — used when thread side panel is unavailable.
+    /// </summary>
+    public async ValueTask OpenThreadAsTab(TimelineEvent threadRoot, CancellationToken ct)
+    {
+        var tabId = $"thread-{threadRoot.Id}";
+        var title = threadRoot.Content.Length > 25
+            ? threadRoot.Content[..25] + "..."
+            : threadRoot.Content;
+        var tab = new TabItem(tabId, title, threadRoot.RoomId, IsThread: true, ParentEventId: threadRoot.Id);
+
+        // Keep the room tab and add/replace the thread tab
+        await OpenTabs.UpdateAsync(tabs =>
+        {
+            if (tabs.Any(t => t.Id == tabId)) return tabs;
+            // Remove any existing thread tabs (single thread at a time in narrow mode)
+            var withoutThreads = tabs.Where(t => !t.IsThread).ToImmutableList();
+            return withoutThreads.Add(tab);
+        }, ct);
+        await ActiveTab.UpdateAsync(_ => tab, ct);
+
+        var msgs = await DataService.GetThreadMessages(threadRoot.Id, ct);
+        await Timeline.UpdateAsync(_ => msgs, ct);
+    }
+
     public async ValueTask SwitchTab(TabItem tab, CancellationToken ct)
     {
         await ActiveTab.UpdateAsync(_ => tab, ct);
@@ -307,6 +332,17 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
             var msgs = await DataService.GetThreadMessages(tab.ParentEventId, ct);
             await ThreadTimeline.UpdateAsync(_ => msgs, ct);
         }
+    }
+
+    /// <summary>
+    /// Closes the currently active tab if it's a thread tab. Used for back navigation.
+    /// </summary>
+    public async ValueTask CloseActiveThreadTab(CancellationToken ct)
+    {
+        TabItem? active = null;
+        await ActiveTab.UpdateAsync(t => { active = t; return t; }, ct);
+        if (active is { IsThread: true })
+            await CloseTab(active, ct);
     }
 
     public async ValueTask CloseTab(TabItem tab, CancellationToken ct)

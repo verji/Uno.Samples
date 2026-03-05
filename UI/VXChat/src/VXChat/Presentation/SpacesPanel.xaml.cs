@@ -109,11 +109,12 @@ public sealed partial class SpacesPanel : UserControl
 
     private void OnChevronClicked(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: SpaceNodeViewModel vm })
+        if (sender is not Button btn) return;
+        var vm = (btn.Tag as SpaceNodeViewModel) ?? (btn.DataContext as SpaceNodeViewModel);
+        if (vm is not null)
         {
             vm.IsExpanded = !vm.IsExpanded;
             RefreshVisibleNodes();
-            // Stop the click from bubbling to the parent space button
         }
     }
 
@@ -130,7 +131,9 @@ public sealed partial class SpacesPanel : UserControl
 
     private void OnSpaceNodeClicked(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: SpaceNodeViewModel vm } && DataContext is BindableMainModel model)
+        if (sender is not Button btn || DataContext is not BindableMainModel model) return;
+        var vm = (btn.Tag as SpaceNodeViewModel) ?? (btn.DataContext as SpaceNodeViewModel);
+        if (vm is not null)
         {
             var topLevel = FindTopLevelAncestor(vm.Node);
             if (topLevel is not null)

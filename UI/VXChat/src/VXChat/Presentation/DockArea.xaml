@@ -32,10 +32,10 @@
                             <TextBlock Text="{Binding Content}" FontSize="14"
                                        Foreground="{StaticResource PrimaryTextBrush}"
                                        TextWrapping="WrapWholeWords" />
-                            <Button Visibility="{Binding ThreadReplyCount, Converter={StaticResource IntToVisibilityConverter}}"
+                            <HyperlinkButton Visibility="{Binding ThreadReplyCount, Converter={StaticResource IntToVisibilityConverter}}"
                                     Background="#FF1A2733" CornerRadius="8" Padding="8,4" Margin="0,4,0,0"
-                                    HorizontalAlignment="Left" BorderThickness="0"
-                                    Click="OnThreadClicked" Tag="{Binding}">
+                                    HorizontalAlignment="Left"
+                                    Click="OnThreadHyperlinkClicked">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <FontIcon Glyph="&#xE8F2;" FontSize="12" Foreground="{StaticResource ThreadIndicatorBrush}" />
                                     <TextBlock FontSize="12" Foreground="{StaticResource ThreadIndicatorBrush}">
@@ -46,7 +46,7 @@
                                                Foreground="{StaticResource SecondaryTextBrush}"
                                                MaxWidth="300" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
-                            </Button>
+                            </HyperlinkButton>
                         </StackPanel>
                     </Grid>
                 </DataTemplate>
@@ -107,7 +107,7 @@
             </Grid.RowDefinitions>
 
             <!-- Room tab strip -->
-            <mvux:FeedView Grid.Row="0" Source="{Binding OpenTabs}">
+            <mvux:FeedView x:Name="LeftTabStrip" Grid.Row="0" Source="{Binding OpenTabs}">
                 <mvux:FeedView.ValueTemplate>
                     <DataTemplate>
                         <ListView ItemsSource="{Binding Data}" SelectionMode="None"
@@ -247,7 +247,7 @@
             </Grid.RowDefinitions>
 
             <!-- Thread tab strip -->
-            <mvux:FeedView Grid.Row="0" Source="{Binding OpenThreadTabs}">
+            <mvux:FeedView x:Name="RightTabStrip" Grid.Row="0" Source="{Binding OpenThreadTabs}">
                 <mvux:FeedView.ValueTemplate>
                     <DataTemplate>
                         <ListView ItemsSource="{Binding Data}" SelectionMode="None"
