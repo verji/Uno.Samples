@@ -1,0 +1,8 @@
+{
+  "msbuild-sdks": {
+    "Uno.Sdk": "5.4.5"
+  },
+  "sdk": {
+    "allowPrerelease": false
+  }
+}

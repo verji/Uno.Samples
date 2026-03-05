@@ -1,0 +1,127 @@
+<UserControl x:Class="VXChat.Presentation.RoomListPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mvux="using:Uno.Extensions.Reactive.UI">
+
+    <Grid Background="{StaticResource RoomListPanelBackground}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Space name header -->
+        <Grid Grid.Row="0" Padding="16,12" Background="{StaticResource HeaderBackground}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <mvux:FeedView Source="{Binding SelectedSpace}">
+                <mvux:FeedView.ValueTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding Data.Name}" FontSize="16" FontWeight="SemiBold"
+                                   Foreground="{StaticResource PrimaryTextBrush}"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    </DataTemplate>
+                </mvux:FeedView.ValueTemplate>
+                <mvux:FeedView.NoneTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="Select a space" FontSize="16"
+                                   Foreground="{StaticResource MutedTextBrush}" VerticalAlignment="Center" />
+                    </DataTemplate>
+                </mvux:FeedView.NoneTemplate>
+            </mvux:FeedView>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                <Button Padding="4" Background="Transparent" BorderThickness="0">
+                    <FontIcon Glyph="&#xE712;" FontSize="16" Foreground="{StaticResource SecondaryTextBrush}" />
+                </Button>
+                <Button Padding="4" Background="Transparent" BorderThickness="0">
+                    <FontIcon Glyph="&#xE70F;" FontSize="16" Foreground="{StaticResource SecondaryTextBrush}" />
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- Filter tabs -->
+        <ScrollViewer Grid.Row="1" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden"
+                      VerticalScrollMode="Disabled" Padding="12,8">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+                <Button Content="Unreads" FontSize="12" Padding="8,4"
+                        Background="{StaticResource SelectedItemBackground}" Foreground="{StaticResource PrimaryTextBrush}"
+                        CornerRadius="12" BorderThickness="0" />
+                <Button Content="People" FontSize="12" Padding="8,4"
+                        Background="Transparent" Foreground="{StaticResource SecondaryTextBrush}"
+                        CornerRadius="12" BorderThickness="0" />
+                <Button Content="Rooms" FontSize="12" Padding="8,4"
+                        Background="Transparent" Foreground="{StaticResource SecondaryTextBrush}"
+                        CornerRadius="12" BorderThickness="0" />
+                <Button Content="Favourites" FontSize="12" Padding="8,4"
+                        Background="Transparent" Foreground="{StaticResource SecondaryTextBrush}"
+                        CornerRadius="12" BorderThickness="0" />
+                <Button Content="Mentions" FontSize="12" Padding="8,4"
+                        Background="Transparent" Foreground="{StaticResource SecondaryTextBrush}"
+                        CornerRadius="12" BorderThickness="0" />
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Room list -->
+        <mvux:FeedView Grid.Row="2" Source="{Binding Rooms}">
+            <mvux:FeedView.ValueTemplate>
+                <DataTemplate>
+                    <ListView ItemsSource="{Binding Data}" SelectionMode="Single"
+                              IsItemClickEnabled="True" ItemClick="OnRoomClicked"
+                              CanDragItems="True" DragItemsStarting="OnDragItemsStarting"
+                              Loaded="OnRoomListLoaded">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Padding="12,8" ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="36" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <!-- Avatar -->
+                                    <Border Grid.Column="0" Width="36" Height="36" CornerRadius="18">
+                                        <Border.Background>
+                                            <SolidColorBrush Color="{Binding AvatarColor}" />
+                                        </Border.Background>
+                                        <TextBlock Text="{Binding AvatarInitial}" FontSize="14" FontWeight="SemiBold"
+                                                   Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+
+                                    <!-- Room name -->
+                                    <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="14"
+                                               Foreground="{StaticResource PrimaryTextBrush}"
+                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+
+                                    <!-- Unread badge -->
+                                    <Border Grid.Column="2" CornerRadius="10" MinWidth="20" Height="20"
+                                            Background="{StaticResource UnreadBadgeBrush}" Padding="4,0"
+                                            VerticalAlignment="Center"
+                                            Visibility="{Binding UnreadCount, Converter={StaticResource IntToVisibilityConverter}}">
+                                        <TextBlock Text="{Binding UnreadCount}" FontSize="11" FontWeight="Bold"
+                                                   Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="Padding" Value="0" />
+                                <Setter Property="MinHeight" Value="0" />
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                    </ListView>
+                </DataTemplate>
+            </mvux:FeedView.ValueTemplate>
+            <mvux:FeedView.NoneTemplate>
+                <DataTemplate>
+                    <TextBlock Text="Select a space to see rooms" FontSize="13"
+                               Foreground="{StaticResource MutedTextBrush}"
+                               HorizontalAlignment="Center" Margin="0,20" />
+                </DataTemplate>
+            </mvux:FeedView.NoneTemplate>
+        </mvux:FeedView>
+    </Grid>
+</UserControl>

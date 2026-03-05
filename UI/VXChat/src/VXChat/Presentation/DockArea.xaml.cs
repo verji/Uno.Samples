@@ -1,0 +1,267 @@
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using VXChat.Models;
+
+namespace VXChat.Presentation;
+
+public sealed partial class DockArea : UserControl
+{
+    private bool _isDragging;
+    private double _dragStartX;
+    private double _leftWidthAtDragStart;
+    private double _rightWidthAtDragStart;
+    private bool _rightDockVisible;
+    private bool _threadDockAllowed = true;
+    private readonly HashSet<string> _openThreadTabIds = new();
+
+    public DockArea()
+    {
+        this.InitializeComponent();
+        this.DataContextChanged += OnDataContextChanged;
+    }
+
+    private void OnDataContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
+    {
+        if (args.NewValue is BindableMainModel model)
+        {
+            model.PropertyChanged += (s, e) =>
+            {
+                if (e.PropertyName == nameof(BindableMainModel.SelectedSpace))
+                    OnSpaceChanged(model);
+            };
+        }
+    }
+
+    private void OnSpaceChanged(BindableMainModel model)
+    {
+        // 1. Save current splitter ratio to SpaceState (MainModel reads it on save)
+        UpdateSpaceStateSplitterRatio();
+
+        // 2. Clear thread tracking
+        _openThreadTabIds.Clear();
+
+        // 3. Force-collapse right dock immediately
+        _rightDockVisible = true;
+        HideRightDock();
+
+        // 4. After MVUX has finished restoring state, check if we need to show the right dock
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            SyncThreadTabsFromModel(model);
+        });
+    }
+
+    private void SyncThreadTabsFromModel(BindableMainModel model)
+    {
+        _openThreadTabIds.Clear();
+
+        if (model.OpenThreadTabs is System.Collections.IEnumerable items)
+        {
+            foreach (var item in items)
+            {
+                if (item is TabItem tab)
+                    _openThreadTabIds.Add(tab.Id);
+            }
+        }
+
+        if (_openThreadTabIds.Count > 0 && _threadDockAllowed)
+        {
+            // Read splitter ratio from SpaceState (MainModel pushed it there during restore)
+            var left = SpaceState.SplitterLeftRatio;
+            var right = SpaceState.SplitterRightRatio;
+            if (left > 0 && right > 0)
+                ShowRightDockWithRatio(left, right);
+            else
+                ShowRightDock();
+        }
+    }
+
+    /// <summary>
+    /// Controls whether the right dock (thread side panel) is allowed to show.
+    /// When disallowed, threads still open as tabs in the left dock via OpenThread.
+    /// </summary>
+    public void SetThreadDockAllowed(bool allowed)
+    {
+        _threadDockAllowed = allowed;
+        if (!allowed && _rightDockVisible)
+            HideRightDock();
+    }
+
+    private void UpdateSpaceStateSplitterRatio()
+    {
+        if (!_rightDockVisible) return;
+        var left = LeftDockColumn.ActualWidth;
+        var right = RightDockColumn.ActualWidth;
+        var total = left + right;
+        if (total > 0)
+        {
+            SpaceState.SplitterLeftRatio = left / total;
+            SpaceState.SplitterRightRatio = right / total;
+        }
+    }
+
+    public void ShowRightDock()
+    {
+        if (_rightDockVisible) return;
+        _rightDockVisible = true;
+
+        LeftDockColumn.Width = new GridLength(1, GridUnitType.Star);
+        SplitterColumn.Width = new GridLength(4, GridUnitType.Pixel);
+        RightDockColumn.Width = new GridLength(1, GridUnitType.Star);
+    }
+
+    private void ShowRightDockWithRatio(double leftRatio, double rightRatio)
+    {
+        if (_rightDockVisible) return;
+        _rightDockVisible = true;
+
+        LeftDockColumn.Width = new GridLength(leftRatio, GridUnitType.Star);
+        SplitterColumn.Width = new GridLength(4, GridUnitType.Pixel);
+        RightDockColumn.Width = new GridLength(rightRatio, GridUnitType.Star);
+    }
+
+    public void HideRightDock()
+    {
+        if (!_rightDockVisible) return;
+        _rightDockVisible = false;
+
+        LeftDockColumn.Width = new GridLength(1, GridUnitType.Star);
+        SplitterColumn.Width = new GridLength(0);
+        RightDockColumn.Width = new GridLength(0);
+    }
+
+    // --- Splitter drag ---
+
+    private void OnSplitterPointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+#if !__ANDROID__
+        ProtectedCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeWestEast);
+#endif
+    }
+
+    private void OnSplitterPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (_isDragging) return;
+#if !__ANDROID__
+        ProtectedCursor = null;
+#endif
+    }
+
+    private void OnSplitterPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        _isDragging = true;
+        _dragStartX = e.GetCurrentPoint(DockGrid).Position.X;
+
+        _leftWidthAtDragStart = LeftDockColumn.ActualWidth;
+        _rightWidthAtDragStart = RightDockColumn.ActualWidth;
+
+        ((UIElement)sender).CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void OnSplitterPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isDragging) return;
+
+        var currentX = e.GetCurrentPoint(DockGrid).Position.X;
+        var delta = currentX - _dragStartX;
+
+        var newLeft = _leftWidthAtDragStart + delta;
+        var newRight = _rightWidthAtDragStart - delta;
+
+        const double minWidth = 200;
+        if (newLeft < minWidth || newRight < minWidth) return;
+
+        LeftDockColumn.Width = new GridLength(newLeft, GridUnitType.Pixel);
+        RightDockColumn.Width = new GridLength(newRight, GridUnitType.Pixel);
+
+        e.Handled = true;
+    }
+
+    private void OnSplitterPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isDragging) return;
+        _isDragging = false;
+
+        ((UIElement)sender).ReleasePointerCapture(e.Pointer);
+
+        var left = LeftDockColumn.ActualWidth;
+        var right = RightDockColumn.ActualWidth;
+        var total = left + right;
+        if (total > 0)
+        {
+            LeftDockColumn.Width = new GridLength(left / total, GridUnitType.Star);
+            RightDockColumn.Width = new GridLength(right / total, GridUnitType.Star);
+        }
+
+        // Keep SpaceState in sync so MainModel can persist it
+        UpdateSpaceStateSplitterRatio();
+
+#if !__ANDROID__
+        ProtectedCursor = null;
+#endif
+        e.Handled = true;
+    }
+
+    // --- Drop on left dock (room drag from room list) ---
+
+    private void OnLeftDockDragOver(object sender, DragEventArgs e)
+    {
+        if (DragState.DraggedRoom is not null)
+            e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Link;
+    }
+
+    private void OnLeftDockDrop(object sender, DragEventArgs e)
+    {
+        if (DragState.DraggedRoom is { } room && DataContext is BindableMainModel model)
+        {
+            model.DockRoom.Execute(room);
+            DragState.DraggedRoom = null;
+        }
+    }
+
+    // --- Tab click handlers ---
+
+    private void OnTabClicked(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is TabItem tab && DataContext is BindableMainModel model)
+            model.SwitchTab.Execute(tab);
+    }
+
+    private void OnTabCloseClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: TabItem tab } && DataContext is BindableMainModel model)
+            model.CloseTab.Execute(tab);
+    }
+
+    private void OnThreadClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: TimelineEvent evt } && DataContext is BindableMainModel model)
+        {
+            model.OpenThread.Execute(evt);
+            _openThreadTabIds.Add($"thread-{evt.Id}");
+            if (_threadDockAllowed)
+                ShowRightDock();
+        }
+    }
+
+    private void OnThreadTabClicked(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is TabItem tab && DataContext is BindableMainModel model)
+            model.SwitchThreadTab.Execute(tab);
+    }
+
+    private void OnThreadTabCloseClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: TabItem tab } && DataContext is BindableMainModel model)
+        {
+            model.CloseThreadTab.Execute(tab);
+            _openThreadTabIds.Remove(tab.Id);
+            if (_openThreadTabIds.Count == 0)
+                HideRightDock();
+        }
+    }
+}

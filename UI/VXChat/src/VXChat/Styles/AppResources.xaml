@@ -1,0 +1,12 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:presentation="using:VXChat.Presentation">
+
+    <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="ms-appx:///Styles/DarkTheme.xaml" />
+    </ResourceDictionary.MergedDictionaries>
+
+    <presentation:IntToVisibilityConverter x:Key="IntToVisibilityConverter" />
+    <presentation:ThreadIconConverter x:Key="ThreadIconConverter" />
+
+</ResourceDictionary>
