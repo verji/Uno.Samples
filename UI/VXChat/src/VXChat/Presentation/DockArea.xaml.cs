@@ -252,19 +252,19 @@ public sealed partial class DockArea : UserControl
     private void OnThreadHyperlinkClicked(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement fe || DataContext is not BindableMainModel model) return;
-        var evt = fe.DataContext as TimelineEvent;
-        if (evt is null) return;
+        var dc = fe.DataContext;
+        if (dc is null) return;
 
         if (_threadDockAllowed)
         {
-            model.OpenThread.Execute(evt);
-            _openThreadTabIds.Add($"thread-{evt.Id}");
+            model.OpenThread.Execute(dc);
+            // Extract Id for tracking — works with both raw and bindable types
+            try { _openThreadTabIds.Add($"thread-{(string)(dc as dynamic).Id}"); } catch { }
             ShowRightDock();
         }
         else
         {
-            // No right dock available — open thread as a tab in the left dock
-            model.OpenThreadAsTab.Execute(evt);
+            model.OpenThreadAsTab.Execute(dc);
         }
     }
 
