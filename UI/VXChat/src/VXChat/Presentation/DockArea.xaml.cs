@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -22,6 +23,26 @@ public sealed partial class DockArea : UserControl
     {
         this.InitializeComponent();
         this.DataContextChanged += OnDataContextChanged;
+
+        // Capture UI thread dispatcher for cross-thread ObservableCollection access
+        SpaceState.InitDispatcher(DispatcherQueue);
+
+        // Bind timeline ListView directly to the shared ObservableCollection
+        TimelineListView.ItemsSource = SpaceState.TimelineItems;
+        UpdateTimelineEmptyState();
+        SpaceState.TimelineItems.CollectionChanged += OnTimelineCollectionChanged;
+    }
+
+    private void OnTimelineCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        UpdateTimelineEmptyState();
+    }
+
+    private void UpdateTimelineEmptyState()
+    {
+        TimelineEmptyText.Visibility = SpaceState.TimelineItems.Count == 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private void OnDataContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
@@ -272,6 +293,70 @@ public sealed partial class DockArea : UserControl
     {
         if (e.ClickedItem is TabItem tab && DataContext is BindableMainModel model)
             model.SwitchThreadTab.Execute(tab);
+    }
+
+    private async void OnFileClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe) return;
+        var dc = fe.Tag ?? fe.DataContext;
+        if (dc is null) return;
+
+        string? mediaSourceJson = null;
+        string? fileName = null;
+        try { mediaSourceJson = (string?)(dc as dynamic).MediaSourceJson; } catch { }
+        try { fileName = (string?)(dc as dynamic).FileName; } catch { }
+
+        // Try SDK-based download (handles auth + decryption)
+        if (!string.IsNullOrEmpty(mediaSourceJson) && SpaceState.MatrixProvider is { } provider)
+        {
+            try
+            {
+                var localPath = await provider.DownloadMediaToFileAsync(mediaSourceJson, fileName);
+                if (!string.IsNullOrEmpty(localPath))
+                {
+                    // WASM returns "browser-download" — file was already downloaded by the browser
+                    if (localPath != "browser-download")
+                    {
+#if __ANDROID__
+                        var context = Android.App.Application.Context;
+                        var file = new Java.IO.File(localPath);
+                        var uri = AndroidX.Core.Content.FileProvider.GetUriForFile(
+                            context, context.PackageName + ".fileprovider", file);
+                        var mime = Android.Webkit.MimeTypeMap.Singleton!
+                            .GetMimeTypeFromExtension(
+                                Android.Webkit.MimeTypeMap.GetFileExtensionFromUrl(localPath))
+                            ?? "application/octet-stream";
+                        var intent = new Android.Content.Intent(Android.Content.Intent.ActionView);
+                        intent.SetDataAndType(uri, mime);
+                        intent.AddFlags(Android.Content.ActivityFlags.GrantReadUriPermission | Android.Content.ActivityFlags.NewTask);
+                        context.StartActivity(intent);
+#else
+                        var psi = new System.Diagnostics.ProcessStartInfo(localPath) { UseShellExecute = true };
+                        System.Diagnostics.Process.Start(psi);
+#endif
+                    }
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[VXChat] SDK media download failed: {ex.Message}");
+            }
+        }
+
+        // Fallback: open mxc URL directly (won't work if auth required)
+        string? fileUrl = null;
+        try { fileUrl = (string?)(dc as dynamic).FileUrl; } catch { }
+        if (string.IsNullOrEmpty(fileUrl)) return;
+
+        try
+        {
+            await Windows.System.Launcher.LaunchUriAsync(new Uri(fileUrl));
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[VXChat] Failed to open file: {ex.Message}");
+        }
     }
 
     private void OnThreadTabCloseClicked(object sender, RoutedEventArgs e)

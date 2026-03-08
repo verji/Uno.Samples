@@ -37,7 +37,9 @@ public partial record TimelineEvent(
     string? ThreadId,
     int ThreadReplyCount,
     string? ThreadLastReply,
-    string? FileName
+    string? FileName,
+    string? FileUrl,
+    string? MediaSourceJson
 );
 
 public enum TimelineEventType

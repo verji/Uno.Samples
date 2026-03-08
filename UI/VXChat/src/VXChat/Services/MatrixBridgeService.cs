@@ -1,8 +1,10 @@
-#if !__WASM__ && !__ANDROID__
+#if !__WASM__
 using System.Collections.Concurrent;
 using System.Text.Json;
 using uniffi.matrix_sdk_ffi;
 using VXChat.Models;
+using AppTimelineEvent = VXChat.Models.TimelineEvent;
+using AppTimelineEventType = VXChat.Models.TimelineEventType;
 
 namespace VXChat.Services;
 
@@ -20,10 +22,16 @@ public sealed class MatrixBridgeService : IRoomDataProvider
     private TaskHandle? _syncStateHandle;
     private TaskHandle? _loadingStateHandle;
     private readonly List<TaskHandle> _roomInfoHandles = new();
+    private TaskHandle? _roomListEntriesHandle;
+    private RoomListDynamicEntriesController? _roomListController;
+    private TaskHandle? _timelineListenerHandle;
+    private string? _subscribedRoomId;
     private readonly ConcurrentDictionary<string, RoomSnapshot> _roomState = new();
     private System.Threading.Timer? _debounceTimer;
 
     public event Action<IImmutableList<MatrixRoom>>? RoomListChanged;
+    public event Action<string, IImmutableList<AppTimelineEvent>>? TimelineUpdated;
+    public event Func<Task<string?>>? RecoveryKeyRequired;
 
     public MatrixBridgeService(string homeserverUrl, string username, string password)
     {
@@ -46,6 +54,8 @@ public sealed class MatrixBridgeService : IRoomDataProvider
             .SessionPaths(dataPath, cachePath)
             .HomeserverUrl(_homeserverUrl)
             .SlidingSyncVersionBuilder(SlidingSyncVersionBuilder.DiscoverNative)
+            .AutoEnableBackups(true)
+            .AutoEnableCrossSigning(true)
             .Build();
 
         // Login or restore session
@@ -86,6 +96,14 @@ public sealed class MatrixBridgeService : IRoomDataProvider
         await _syncService.Start();
         await syncWaiter.WaitForRunning(TimeSpan.FromSeconds(30));
 
+        // Wait for e2ee initialization (cross-signing bootstrap, backup setup, recovery setup)
+        System.Diagnostics.Debug.WriteLine("[VXChat] Waiting for e2ee initialization...");
+        await _client.Encryption().WaitForE2eeInitializationTasks();
+        System.Diagnostics.Debug.WriteLine("[VXChat] E2EE initialization complete");
+
+        // Set up encryption recovery — download key backup to decrypt old messages
+        await SetupEncryptionRecovery();
+
         // Wait for room list
         _roomListService = _syncService.RoomListService();
         _allRooms = await _roomListService.AllRooms();
@@ -98,12 +116,27 @@ public sealed class MatrixBridgeService : IRoomDataProvider
             await loadingWaiter.WaitForLoaded(TimeSpan.FromSeconds(30));
 
         // Snapshot all joined rooms and subscribe to updates
+        SnapshotAndSubscribeRooms();
+
+        // Listen for new rooms arriving via sync (sliding sync delivers incrementally)
+        var entriesListener = new RoomEntriesChangeListener(this);
+        var entriesResult = _allRooms.EntriesWithDynamicAdapters(200, entriesListener);
+        _roomListEntriesHandle = entriesResult.EntriesStream();
+        _roomListController = entriesResult.Controller();
+    }
+
+    private void SnapshotAndSubscribeRooms()
+    {
+        if (_client is null) return;
         foreach (var room in _client.Rooms())
         {
             if (room.Membership() != Membership.Joined) continue;
             try
             {
-                var info = await room.RoomInfo();
+                var roomId = room.Id();
+                if (_roomState.ContainsKey(roomId)) continue; // already tracked
+
+                var info = room.RoomInfo().GetAwaiter().GetResult();
                 if (info.IsSpace) continue;
 
                 _roomState[info.Id] = SnapshotRoom(info);
@@ -113,6 +146,61 @@ public sealed class MatrixBridgeService : IRoomDataProvider
             }
             catch { }
         }
+    }
+
+    private async Task SetupEncryptionRecovery()
+    {
+        if (_client is null) return;
+
+        try
+        {
+            var encryption = _client.Encryption();
+            var recoveryState = encryption.RecoveryState();
+            System.Diagnostics.Debug.WriteLine($"[VXChat] Recovery state: {recoveryState}");
+
+            if (recoveryState == RecoveryState.Enabled)
+            {
+                // Recovery exists and we have access — backups auto-enabled via ClientBuilder
+                System.Diagnostics.Debug.WriteLine("[VXChat] Recovery already enabled, key backup accessible.");
+                return;
+            }
+
+            if (recoveryState is RecoveryState.Incomplete or RecoveryState.Disabled or RecoveryState.Unknown)
+            {
+                // Recovery key exists on server but we don't have it — check if backup exists
+                var backupExists = await encryption.BackupExistsOnServer();
+                System.Diagnostics.Debug.WriteLine($"[VXChat] Backup exists on server: {backupExists}, recovery state: {recoveryState}");
+
+                if (backupExists)
+                {
+                    // We need the recovery key to access the backup
+                    var recoveryKey = await RequestRecoveryKey();
+                    if (recoveryKey is { Length: > 0 })
+                    {
+                        await encryption.Recover(recoveryKey);
+                        System.Diagnostics.Debug.WriteLine("[VXChat] Recovery successful — key backup accessible.");
+                    }
+                    else
+                    {
+                        System.Diagnostics.Debug.WriteLine("[VXChat] No recovery key provided — encrypted messages will remain unreadable.");
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[VXChat] Encryption recovery setup failed: {ex.Message}");
+        }
+    }
+
+    private async Task<string?> RequestRecoveryKey()
+    {
+        if (RecoveryKeyRequired is { } handler)
+        {
+            try { return await handler(); }
+            catch { return null; }
+        }
+        return null;
     }
 
     public Task<IImmutableList<MatrixRoom>> GetRoomsAsync(CancellationToken ct)
@@ -126,6 +214,240 @@ public sealed class MatrixBridgeService : IRoomDataProvider
             .ToImmutableList();
 
         return Task.FromResult<IImmutableList<MatrixRoom>>(rooms);
+    }
+
+    public async Task<IImmutableList<AppTimelineEvent>> GetTimelineEventsAsync(string roomId, CancellationToken ct)
+    {
+        if (_client is null) return ImmutableList<AppTimelineEvent>.Empty;
+
+        // Dispose previous timeline listener
+        _timelineListenerHandle?.Dispose();
+        _timelineListenerHandle = null;
+        _subscribedRoomId = roomId;
+
+        try
+        {
+            var room = _client.GetRoom(roomId);
+            if (room is null) return ImmutableList<AppTimelineEvent>.Empty;
+
+            var timeline = await room.Timeline();
+
+            // Collect initial items and keep listening for updates (decryption, new messages)
+            var collector = new TimelineCollector(roomId, events => TimelineUpdated?.Invoke(roomId, events));
+            _timelineListenerHandle = await timeline.AddListener(collector);
+
+            // Paginate backwards to get some history
+            try { await timeline.PaginateBackwards(50); }
+            catch { /* may fail if no more history */ }
+
+            // Give a moment for initial diffs to arrive
+            await Task.Delay(500, ct);
+
+            return collector.BuildEvents(roomId);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[VXChat] GetTimelineEvents failed for {roomId}: {ex.Message}");
+            return ImmutableList<AppTimelineEvent>.Empty;
+        }
+    }
+
+    private static AppTimelineEvent? MapTimelineItem(TimelineItem item, string roomId)
+    {
+        var evt = item.AsEvent();
+        if (evt is null) return null;
+
+        var content = evt.Content;
+        string body;
+        var eventType = AppTimelineEventType.Message;
+        string? fileName = null;
+        string? fileUrl = null;
+        string? mediaSourceJson = null;
+
+        switch (content)
+        {
+            case TimelineItemContent.MsgLike { Content.Kind: MsgLikeKind.Message msg }:
+                body = msg.Content.Body;
+                if (msg.Content.MsgType is MessageType.File f)
+                {
+                    eventType = AppTimelineEventType.FileAttachment;
+                    fileName = f.Content.Filename ?? msg.Content.Body;
+                    try { fileUrl = f.Content.Source.Url(); } catch { }
+                    try { mediaSourceJson = f.Content.Source.ToJson(); } catch { }
+                }
+                else if (msg.Content.MsgType is MessageType.Image img)
+                {
+                    eventType = AppTimelineEventType.FileAttachment;
+                    fileName = msg.Content.Body;
+                    try { fileUrl = img.Content.Source.Url(); } catch { }
+                    try { mediaSourceJson = img.Content.Source.ToJson(); } catch { }
+                }
+                else if (msg.Content.MsgType is MessageType.Audio aud)
+                {
+                    eventType = AppTimelineEventType.FileAttachment;
+                    fileName = msg.Content.Body;
+                    try { fileUrl = aud.Content.Source.Url(); } catch { }
+                    try { mediaSourceJson = aud.Content.Source.ToJson(); } catch { }
+                }
+                else if (msg.Content.MsgType is MessageType.Video vid)
+                {
+                    eventType = AppTimelineEventType.FileAttachment;
+                    fileName = msg.Content.Body;
+                    try { fileUrl = vid.Content.Source.Url(); } catch { }
+                    try { mediaSourceJson = vid.Content.Source.ToJson(); } catch { }
+                }
+                break;
+
+            case TimelineItemContent.MsgLike { Content.Kind: MsgLikeKind.Sticker s }:
+                body = $"[sticker: {s.Body}]";
+                break;
+
+            case TimelineItemContent.MsgLike { Content.Kind: MsgLikeKind.Poll p }:
+                body = $"[poll: {p.Question}]";
+                break;
+
+            case TimelineItemContent.MsgLike { Content.Kind: MsgLikeKind.Redacted }:
+                body = "[message deleted]";
+                break;
+
+            case TimelineItemContent.MsgLike { Content.Kind: MsgLikeKind.UnableToDecrypt }:
+                body = "[encrypted message]";
+                eventType = AppTimelineEventType.EncryptionEnabled;
+                break;
+
+            // Filter out state events — only show messages
+            case TimelineItemContent.RoomMembership:
+            case TimelineItemContent.State:
+            case TimelineItemContent.CallInvite:
+                return null;
+
+            default:
+                body = $"[{content.GetType().Name}]";
+                break;
+        }
+
+        var senderId = evt.Sender;
+        var senderName = senderId;
+        var senderInitial = "?";
+        var senderColor = "#64748B";
+
+        if (evt.SenderProfile is ProfileDetails.Ready ready)
+        {
+            senderName = ready.DisplayName ?? senderId;
+            senderInitial = senderName.Length > 0 ? senderName[0].ToString().ToUpperInvariant() : "?";
+        }
+        {
+            var hash = Math.Abs(senderId.GetHashCode());
+            var colors = new[] { "#E91E63", "#9C27B0", "#673AB7", "#3F51B5", "#2196F3", "#00BCD4", "#009688", "#4CAF50", "#FF9800", "#FF5722" };
+            senderColor = colors[hash % colors.Length];
+        }
+
+        var eventId = evt.EventOrTransactionId switch
+        {
+            EventOrTransactionId.EventId eid => eid.EventIdValue,
+            EventOrTransactionId.TransactionId tid => tid.TransactionIdValue,
+            _ => Guid.NewGuid().ToString()
+        };
+
+        var timestamp = DateTimeOffset.FromUnixTimeMilliseconds((long)evt.Timestamp);
+
+        string? threadId = null;
+        int threadReplyCount = 0;
+        string? threadLastReply = null;
+        if (content is TimelineItemContent.MsgLike msgLike)
+        {
+            threadId = msgLike.Content.ThreadRoot;
+            if (msgLike.Content.ThreadSummary is { } summary)
+                threadReplyCount = (int)summary.NumReplies();
+        }
+
+        return new AppTimelineEvent(
+            eventId, roomId, senderId, senderName, senderInitial, senderColor,
+            timestamp, eventType, body, threadId, threadReplyCount, threadLastReply, fileName, fileUrl, mediaSourceJson);
+    }
+
+    private sealed class TimelineCollector : TimelineListener
+    {
+        private readonly List<TimelineItem> _items = new();
+        private readonly object _lock = new();
+        private readonly string _roomId;
+        private readonly Action<IImmutableList<AppTimelineEvent>>? _onUpdate;
+        private bool _initialLoadComplete;
+
+        public TimelineCollector(string roomId, Action<IImmutableList<AppTimelineEvent>>? onUpdate)
+        {
+            _roomId = roomId;
+            _onUpdate = onUpdate;
+        }
+
+        public void OnUpdate(TimelineDiff[] diffs)
+        {
+            bool hasStructuralChange = false;
+            lock (_lock)
+            {
+                foreach (var diff in diffs)
+                {
+                    switch (diff)
+                    {
+                        case TimelineDiff.Append a:
+                            _items.AddRange(a.Values);
+                            hasStructuralChange = true;
+                            break;
+                        case TimelineDiff.PushBack pb:
+                            _items.Add(pb.Value);
+                            hasStructuralChange = true;
+                            break;
+                        case TimelineDiff.PushFront pf:
+                            _items.Insert(0, pf.Value);
+                            hasStructuralChange = true;
+                            break;
+                        case TimelineDiff.Set s:
+                            if ((int)s.Index < _items.Count)
+                                _items[(int)s.Index] = s.Value;
+                            hasStructuralChange = true; // Set = decryption update
+                            break;
+                        case TimelineDiff.Insert ins:
+                            if ((int)ins.Index <= _items.Count)
+                                _items.Insert((int)ins.Index, ins.Value);
+                            hasStructuralChange = true;
+                            break;
+                        case TimelineDiff.Reset r:
+                            _items.Clear();
+                            _items.AddRange(r.Values);
+                            hasStructuralChange = true;
+                            break;
+                        case TimelineDiff.Clear:
+                            _items.Clear();
+                            hasStructuralChange = true;
+                            break;
+                        case TimelineDiff.Remove rem:
+                            if ((int)rem.Index < _items.Count)
+                                _items.RemoveAt((int)rem.Index);
+                            hasStructuralChange = true;
+                            break;
+                    }
+                }
+            }
+
+            // After initial load, forward updates to the UI
+            if (_initialLoadComplete && hasStructuralChange)
+            {
+                _onUpdate?.Invoke(BuildEvents(_roomId));
+            }
+        }
+
+        public IImmutableList<AppTimelineEvent> BuildEvents(string roomId)
+        {
+            lock (_lock)
+            {
+                _initialLoadComplete = true;
+                return _items
+                    .Select(item => MapTimelineItem(item, roomId))
+                    .Where(e => e is not null)
+                    .Cast<AppTimelineEvent>()
+                    .ToImmutableList();
+            }
+        }
     }
 
     internal void OnRoomInfoChanged(string roomId, RoomInfo info)
@@ -155,9 +477,88 @@ public sealed class MatrixBridgeService : IRoomDataProvider
         return new RoomSnapshot(info.Id, name, initial, color, unread, info.IsDirect);
     }
 
+    public async Task<string?> DownloadMediaToFileAsync(string mediaSourceJson, string? fileName)
+    {
+        if (_client is null) return null;
+
+        try
+        {
+            var source = MediaSource.FromJson(mediaSourceJson);
+
+            // Determine MIME type from file extension (best effort)
+            var ext = Path.GetExtension(fileName)?.ToLowerInvariant() ?? "";
+            var mimeType = ext switch
+            {
+                ".pdf" => "application/pdf",
+                ".png" => "image/png",
+                ".jpg" or ".jpeg" => "image/jpeg",
+                ".gif" => "image/gif",
+                ".webp" => "image/webp",
+                ".mp4" => "video/mp4",
+                ".mp3" => "audio/mpeg",
+                ".ogg" => "audio/ogg",
+                ".wav" => "audio/wav",
+                ".txt" => "text/plain",
+                ".html" => "text/html",
+                ".doc" or ".docx" => "application/msword",
+                ".xls" or ".xlsx" => "application/vnd.ms-excel",
+                _ => "application/octet-stream"
+            };
+
+            var tempDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "VXChat", "media");
+            Directory.CreateDirectory(tempDir);
+
+            // Build a unique filename using the media ID from the mxc URL
+            string? stableFileName = null;
+            try
+            {
+                var mxcUrl = source.Url(); // e.g. mxc://server/mediaId
+                var mediaId = mxcUrl[(mxcUrl.LastIndexOf('/') + 1)..];
+                var fileExt = Path.GetExtension(fileName);
+                var baseName = Path.GetFileNameWithoutExtension(fileName);
+                stableFileName = $"{baseName}_{mediaId}{fileExt}";
+            }
+            catch { }
+
+            // If we already downloaded this exact media, return the cached path
+            if (stableFileName is not null)
+            {
+                var existingPath = System.IO.Path.Combine(tempDir, stableFileName);
+                if (File.Exists(existingPath))
+                    return existingPath;
+            }
+
+            var handle = await _client.GetMediaFile(source, fileName, mimeType, true, tempDir);
+            var tempPath = handle.Path();
+
+            // Persist with stable name
+            if (stableFileName is not null && !string.IsNullOrEmpty(tempPath))
+            {
+                var targetPath = System.IO.Path.Combine(tempDir, stableFileName);
+                if (tempPath != targetPath)
+                {
+                    handle.Persist(targetPath);
+                    return targetPath;
+                }
+            }
+
+            return tempPath;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[VXChat] DownloadMediaToFile failed: {ex.Message}");
+            return null;
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         _debounceTimer?.Dispose();
+        _timelineListenerHandle?.Dispose();
+        _roomListEntriesHandle?.Dispose();
+        _roomListController?.Dispose();
         foreach (var h in _roomInfoHandles) try { h.Dispose(); } catch { }
         _loadingStateHandle?.Dispose();
         _syncStateHandle?.Dispose();
@@ -209,6 +610,20 @@ public sealed class MatrixBridgeService : IRoomDataProvider
         {
             var completed = await Task.WhenAny(_tcs.Task, Task.Delay(timeout));
             return completed == _tcs.Task && await _tcs.Task;
+        }
+    }
+
+    private sealed class RoomEntriesChangeListener : RoomListEntriesListener
+    {
+        private readonly MatrixBridgeService _service;
+
+        public RoomEntriesChangeListener(MatrixBridgeService service) => _service = service;
+
+        public void OnUpdate(RoomListEntriesUpdate[] roomEntriesUpdate)
+        {
+            // New rooms arrived — snapshot any we haven't seen yet
+            _service.SnapshotAndSubscribeRooms();
+            _service.DebouncedNotify();
         }
     }
 

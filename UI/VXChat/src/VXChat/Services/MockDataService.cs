@@ -141,54 +141,54 @@ public class MockDataService : IMockDataService
         var tannEvents = ImmutableList.Create(
             new TimelineEvent("evt-enc", "room-kong-tann", "system", "System", "S", "#64748B",
                 now.AddDays(-120), TimelineEventType.EncryptionEnabled,
-                "Encryption enabled. Messages in this room are end-to-end encrypted.", null, 0, null, null),
+                "Encryption enabled. Messages in this room are end-to-end encrypted.", null, 0, null, null, null, null),
             new TimelineEvent("evt-create", "room-kong-tann", "user-thor", "Thor Arne Johansen", "T", "#0EA5E9",
                 now.AddDays(-120), TimelineEventType.RoomCreated,
-                "You created this room. This is the start of Tannhelse.", null, 0, null, null),
+                "You created this room. This is the start of Tannhelse.", null, 0, null, null, null, null),
             new TimelineEvent("evt-topic", "room-kong-tann", "user-thor", "Thor Arne Johansen", "T", "#0EA5E9",
                 now.AddDays(-120), TimelineEventType.TopicChanged,
-                "Thor Arne Johansen changed the topic to \"Helse og pleie\".", null, 0, null, null),
+                "Thor Arne Johansen changed the topic to \"Helse og pleie\".", null, 0, null, null, null, null),
             new TimelineEvent("evt-rename", "room-kong-tann", "user-thor", "Thor Arne Johansen", "T", "#0EA5E9",
                 now.AddDays(-17), TimelineEventType.RoomNameChanged,
-                "Thor Arne Johansen changed the room name from Beredskap to Tannhelse.", null, 0, null, null),
+                "Thor Arne Johansen changed the room name from Beredskap to Tannhelse.", null, 0, null, null, null, null),
             new TimelineEvent("evt-msg1", "room-kong-tann", "user-thor", "Thor Arne Johansen", "T", "#0EA5E9",
                 now.AddDays(-17), TimelineEventType.Message,
-                "Message deleted", null, 0, null, null),
+                "Message deleted", null, 0, null, null, null, null),
             new TimelineEvent("evt-file1", "room-kong-tann", "user-thor", "Thor Arne Johansen", "T", "#0EA5E9",
                 now.AddDays(-17), TimelineEventType.FileAttachment,
-                "pleieplan-26021...pdf", null, 0, null, "pleieplan-26021...pdf (25 KB)"),
+                "pleieplan-26021...pdf", null, 0, null, "pleieplan-26021...pdf (25 KB)", null, null),
             new TimelineEvent("evt-pin1", "room-kong-tann", "user-thor", "Thor Arne Johansen", "T", "#0EA5E9",
                 now.AddDays(-17), TimelineEventType.PinnedMessage,
-                "Thor Arne Johansen pinned a message to this room.", null, 0, null, null),
+                "Thor Arne Johansen pinned a message to this room.", null, 0, null, null, null, null),
             new TimelineEvent("evt-msg2", "room-kong-tann", "user-thor", "Thor Arne Johansen", "T", "#0EA5E9",
                 now.AddDays(-1), TimelineEventType.Message,
                 "La oss diskutere endringer i siste pleieplan", null, 1,
-                "De viktigste endringene er... Hvordan skal vi sørge ...", null),
+                "De viktigste endringene er... Hvordan skal vi sørge ...", null, null, null),
             new TimelineEvent("evt-msg3", "room-kong-tann", "user-thor", "Thor Arne Johansen", "T", "#0EA5E9",
                 now, TimelineEventType.Message,
                 "Hendelse 2602014", null, 2,
-                "P. sier selv at det går bra, men hva synes dere andre. Skal vi henvise til tannlege?", null)
+                "P. sier selv at det går bra, men hva synes dere andre. Skal vi henvise til tannlege?", null, null, null)
         );
 
         var pas3Events = ImmutableList.Create(
             new TimelineEvent("evt-p3-enc", "room-kong-pas3", "system", "System", "S", "#64748B",
                 now.AddDays(-60), TimelineEventType.EncryptionEnabled,
-                "Encryption enabled. Messages in this room are end-to-end encrypted.", null, 0, null, null),
+                "Encryption enabled. Messages in this room are end-to-end encrypted.", null, 0, null, null, null, null),
             new TimelineEvent("evt-p3-create", "room-kong-pas3", "user-thor", "Thor Arne Johansen", "T", "#0EA5E9",
                 now.AddDays(-60), TimelineEventType.RoomCreated,
-                "Room created by Thor Arne Johansen.", null, 0, null, null),
+                "Room created by Thor Arne Johansen.", null, 0, null, null, null, null),
             new TimelineEvent("evt-p3-msg1", "room-kong-pas3", "user-kari", "Kari Nordmann", "K", "#EC4899",
                 now.AddDays(-5), TimelineEventType.Message,
-                "Hei, har vi fått oppdatert journalen for denne pasienten?", null, 0, null, null),
+                "Hei, har vi fått oppdatert journalen for denne pasienten?", null, 0, null, null, null, null),
             new TimelineEvent("evt-p3-msg2", "room-kong-pas3", "user-thor", "Thor Arne Johansen", "T", "#0EA5E9",
                 now.AddDays(-5), TimelineEventType.Message,
-                "Ja, alt er oppdatert. Sjekk vedleggene.", null, 0, null, null),
+                "Ja, alt er oppdatert. Sjekk vedleggene.", null, 0, null, null, null, null),
             new TimelineEvent("evt-p3-file", "room-kong-pas3", "user-thor", "Thor Arne Johansen", "T", "#0EA5E9",
                 now.AddDays(-4), TimelineEventType.FileAttachment,
-                "journal-oppdatering.pdf", null, 0, null, "journal-oppdatering.pdf (42 KB)"),
+                "journal-oppdatering.pdf", null, 0, null, "journal-oppdatering.pdf (42 KB)", null, null),
             new TimelineEvent("evt-p3-msg3", "room-kong-pas3", "user-hans", "Hans Hansen", "H", "#F59E0B",
                 now.AddDays(-2), TimelineEventType.Message,
-                "Takk for oppdateringen. Jeg ser gjennom det i morgen.", null, 0, null, null)
+                "Takk for oppdateringen. Jeg ser gjennom det i morgen.", null, 0, null, null, null, null)
         );
 
         _eventsByRoom = new Dictionary<string, IImmutableList<TimelineEvent>>
@@ -202,21 +202,21 @@ public class MockDataService : IMockDataService
             ["evt-msg2"] = ImmutableList.Create(
                 new TimelineEvent("evt-msg2", "room-kong-tann", "user-thor", "Thor Arne Johansen", "T", "#0EA5E9",
                     now.AddDays(-1), TimelineEventType.Message,
-                    "La oss diskutere endringer i siste pleieplan", null, 0, null, null),
+                    "La oss diskutere endringer i siste pleieplan", null, 0, null, null, null, null),
                 new TimelineEvent("thr-msg2-1", "room-kong-tann", "user-kari", "Kari Nordmann", "K", "#EC4899",
                     now.AddDays(-1).AddHours(2), TimelineEventType.Message,
-                    "De viktigste endringene er at medisineringen er justert. Hvordan skal vi sørge for oppfølging?", null, 0, null, null)
+                    "De viktigste endringene er at medisineringen er justert. Hvordan skal vi sørge for oppfølging?", null, 0, null, null, null, null)
             ),
             ["evt-msg3"] = ImmutableList.Create(
                 new TimelineEvent("evt-msg3", "room-kong-tann", "user-thor", "Thor Arne Johansen", "T", "#0EA5E9",
                     now, TimelineEventType.Message,
-                    "Hendelse 2602014", null, 0, null, null),
+                    "Hendelse 2602014", null, 0, null, null, null, null),
                 new TimelineEvent("thr-msg3-1", "room-kong-tann", "user-thor", "Thor Arne Johansen", "T", "#0EA5E9",
                     now.AddMinutes(5), TimelineEventType.Message,
-                    "Pasienten falt og skadet seg i ansiktet. Se bildet.", null, 0, null, null),
+                    "Pasienten falt og skadet seg i ansiktet. Se bildet.", null, 0, null, null, null, null),
                 new TimelineEvent("thr-msg3-2", "room-kong-tann", "user-kari", "Kari Nordmann", "K", "#EC4899",
                     now.AddMinutes(15), TimelineEventType.Message,
-                    "P. sier selv at det går bra, men hva synes dere andre. Skal vi henvise til tannlege?", null, 0, null, null)
+                    "P. sier selv at det går bra, men hva synes dere andre. Skal vi henvise til tannlege?", null, 0, null, null, null, null)
             )
         };
     }

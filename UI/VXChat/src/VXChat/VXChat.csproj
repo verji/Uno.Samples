@@ -15,7 +15,17 @@
       MVUX;
     </UnoFeatures>
   </PropertyGroup>
-  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0-desktop'">
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0-desktop' Or '$(TargetFramework)' == 'net8.0-android'">
     <PackageReference Include="MatrixSdk.Bindings" Version="0.1.0-local" />
   </ItemGroup>
+
+  <!-- Copy matrix-sdk WASM artifacts into dist for browserwasm builds -->
+  <Target Name="CopyMatrixSdkWasmFiles" AfterTargets="Build" Condition="'$(TargetFramework)' == 'net8.0-browserwasm'">
+    <ItemGroup>
+      <MatrixSdkFiles Include="Platforms\WebAssembly\wwwroot\matrix-sdk\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(MatrixSdkFiles)"
+          DestinationFolder="$(OutputPath)dist\matrix-sdk\%(RecursiveDir)"
+          SkipUnchangedFiles="true" />
+  </Target>
 </Project>

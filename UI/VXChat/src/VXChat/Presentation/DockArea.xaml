@@ -76,13 +76,15 @@
                         <StackPanel Grid.Column="1" Spacing="2">
                             <TextBlock Text="{Binding SenderName}" FontSize="14" FontWeight="SemiBold"
                                        Foreground="{StaticResource AccentBrush}" />
-                            <Border Background="#FF2C333A" CornerRadius="8" Padding="10,8">
+                            <HyperlinkButton Background="#FF2C333A" CornerRadius="8" Padding="10,8"
+                                             HorizontalAlignment="Left"
+                                             Click="OnFileClicked" Tag="{Binding}">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon Glyph="&#xE8A5;" FontSize="16" Foreground="{StaticResource SecondaryTextBrush}" />
                                     <TextBlock Text="{Binding FileName}" FontSize="13"
                                                Foreground="{StaticResource PrimaryTextBrush}" />
                                 </StackPanel>
-                            </Border>
+                            </HyperlinkButton>
                         </StackPanel>
                     </Grid>
                 </DataTemplate>
@@ -184,31 +186,24 @@
                 </mvux:FeedView>
             </Grid>
 
-            <!-- Room timeline -->
-            <mvux:FeedView Grid.Row="2" Source="{Binding Timeline}">
-                <mvux:FeedView.ValueTemplate>
-                    <DataTemplate>
-                        <ListView ItemsSource="{Binding Data}"
-                                  ItemTemplateSelector="{StaticResource EventTemplateSelector}"
-                                  SelectionMode="None">
-                            <ListView.ItemContainerStyle>
-                                <Style TargetType="ListViewItem">
-                                    <Setter Property="Padding" Value="0" />
-                                    <Setter Property="MinHeight" Value="0" />
-                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                </Style>
-                            </ListView.ItemContainerStyle>
-                        </ListView>
-                    </DataTemplate>
-                </mvux:FeedView.ValueTemplate>
-                <mvux:FeedView.NoneTemplate>
-                    <DataTemplate>
-                        <TextBlock Text="Select a room to view messages" FontSize="14"
-                                   Foreground="{StaticResource MutedTextBrush}"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </DataTemplate>
-                </mvux:FeedView.NoneTemplate>
-            </mvux:FeedView>
+            <!-- Room timeline (ObservableCollection bound in code-behind) -->
+            <Grid Grid.Row="2">
+                <ListView x:Name="TimelineListView"
+                          ItemTemplateSelector="{StaticResource EventTemplateSelector}"
+                          SelectionMode="None">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="MinHeight" Value="0" />
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                </ListView>
+                <TextBlock x:Name="TimelineEmptyText"
+                           Text="Select a room to view messages" FontSize="14"
+                           Foreground="{StaticResource MutedTextBrush}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Grid>
 
             <!-- Input bar -->
             <Grid Grid.Row="3" Padding="12,8" Background="{StaticResource HeaderBackground}"

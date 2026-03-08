@@ -7,6 +7,7 @@ namespace VXChat.Droid;
 [Activity(
     MainLauncher = true,
     LaunchMode = LaunchMode.SingleTask,
+    AlwaysRetainTaskState = true,
     ConfigurationChanges = global::Uno.UI.ActivityHelper.AllConfigChanges,
     WindowSoftInputMode = SoftInput.AdjustNothing | SoftInput.StateHidden
 )]

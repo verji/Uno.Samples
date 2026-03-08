@@ -21,6 +21,9 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
     // Left dock: room timeline tabs
     public IListState<TabItem> OpenTabs => ListState.Value(this, () => ImmutableList<TabItem>.Empty);
     public IState<TabItem> ActiveTab => State<TabItem>.Empty(this);
+
+    // Timeline is rendered via ObservableCollection (SpaceState.TimelineItems) for incremental updates.
+    // This IListState is kept only so MVUX code generation doesn't break — not bound in XAML.
     public IListState<TimelineEvent> Timeline => ListState.Value(this, () => ImmutableList<TimelineEvent>.Empty);
 
     // Right dock: thread tabs
@@ -28,16 +31,10 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
     public IState<TabItem> ActiveThreadTab => State<TabItem>.Empty(this);
     public IListState<TimelineEvent> ThreadTimeline => ListState.Value(this, () => ImmutableList<TimelineEvent>.Empty);
 
-    private IImmutableList<TimelineEvent> HomeSpacePlaceholderTimeline(string roomId) =>
-        ImmutableList.Create(new TimelineEvent(
-            $"placeholder-{roomId}", roomId, "system", "System", "S", "#64748B",
-            DateTimeOffset.Now, TimelineEventType.Message,
-            "Timeline coming soon. Real-time room list is active.", null, 0, null, null));
-
     private async ValueTask<IImmutableList<TimelineEvent>> GetTimelineForRoom(string roomId, CancellationToken ct)
     {
         if (_currentTenantId == HomeSpace.Id && MatrixProvider is not null)
-            return HomeSpacePlaceholderTimeline(roomId);
+            return await MatrixProvider.GetTimelineEventsAsync(roomId, ct);
         return await DataService.GetTimelineEvents(roomId, ct);
     }
 
@@ -53,6 +50,29 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
             {
                 if (_currentTenantId == HomeSpace.Id)
                     _ = Rooms.UpdateAsync(_ => rooms, CancellationToken.None);
+            };
+
+            // Subscribe to live timeline updates (async diffs from SDK listener)
+            MatrixProvider.TimelineUpdated += (roomId, events) =>
+            {
+                // Only update if this is the currently active room
+                _ = ActiveTab.UpdateAsync(tab =>
+                {
+                    if (tab?.RoomId == roomId && !tab.IsThread)
+                    {
+                        var currentCount = SpaceState.TimelineItems.Count;
+                        if (currentCount == events.Count && currentCount > 0)
+                        {
+                            Console.WriteLine($"[MainModel] Skipping redundant timeline update ({events.Count} events)");
+                        }
+                        else
+                        {
+                            Console.WriteLine($"[MainModel] Timeline update: {currentCount} → {events.Count} events");
+                            SpaceState.SetTimeline(events);
+                        }
+                    }
+                    return tab;
+                }, CancellationToken.None);
             };
         }
 
@@ -70,9 +90,8 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
                 .ToImmutableList();
             var activeThreadTab = openThreadTabs.FirstOrDefault(t => t.Id == layout.ActiveThreadTabId);
 
-            // We don't persist the full MatrixRoom — just the ID. Will be resolved on space select.
             _spaceLayouts[spaceId] = new SpaceLayoutState(
-                SelectedRoom: null, // resolved when space is selected
+                SelectedRoom: null,
                 openTabs,
                 activeTab,
                 openThreadTabs,
@@ -112,7 +131,6 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
         // Restore saved layout for the target tenant (or empty if none)
         if (_spaceLayouts.TryGetValue(tenantId, out var saved))
         {
-            // Resolve selected room from saved tabs (room ID match)
             var selectedRoom = saved.SelectedRoom
                 ?? (saved.ActiveTab is { IsThread: false } at
                     ? rooms.FirstOrDefault(r => r.Id == at.RoomId)
@@ -124,7 +142,6 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
             await OpenThreadTabs.UpdateAsync(_ => saved.OpenThreadTabs, ct);
             await ActiveThreadTab.UpdateAsync(_ => saved.ActiveThreadTab, ct);
 
-            // Push splitter ratio to SpaceState for DockArea to pick up
             SpaceState.SplitterLeftRatio = saved.SplitterLeftRatio;
             SpaceState.SplitterRightRatio = saved.SplitterRightRatio;
 
@@ -132,11 +149,11 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
             if (saved.ActiveTab is { } activeTab)
             {
                 var events = await GetTimelineForRoom(activeTab.RoomId, ct);
-                await Timeline.UpdateAsync(_ => events, ct);
+                SpaceState.SetTimeline(events);
             }
             else
             {
-                await Timeline.UpdateAsync(_ => ImmutableList<TimelineEvent>.Empty, ct);
+                SpaceState.ClearTimeline();
             }
 
             // Reload thread timeline for active thread tab
@@ -155,7 +172,7 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
             await SelectedRoom.UpdateAsync(_ => null, ct);
             await OpenTabs.UpdateAsync(_ => ImmutableList<TabItem>.Empty, ct);
             await ActiveTab.UpdateAsync(_ => null, ct);
-            await Timeline.UpdateAsync(_ => ImmutableList<TimelineEvent>.Empty, ct);
+            SpaceState.ClearTimeline();
             await OpenThreadTabs.UpdateAsync(_ => ImmutableList<TabItem>.Empty, ct);
             await ActiveThreadTab.UpdateAsync(_ => null, ct);
             await ThreadTimeline.UpdateAsync(_ => ImmutableList<TimelineEvent>.Empty, ct);
@@ -184,7 +201,6 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
         TabItem? activeThreadTab = null;
         await ActiveThreadTab.UpdateAsync(t => { activeThreadTab = t; return t; }, ct);
 
-        // Read splitter ratio from SpaceState (DockArea keeps it updated there)
         var splitterLeft = SpaceState.SplitterLeftRatio;
         var splitterRight = SpaceState.SplitterRightRatio;
 
@@ -192,7 +208,6 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
             selectedRoom, openTabs, activeTab, openThreadTabs, activeThreadTab,
             splitterLeft, splitterRight);
 
-        // Persist all layouts to disk
         PersistAllLayouts();
     }
 
@@ -229,11 +244,11 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
     /// </summary>
     public async ValueTask SelectRoom(MatrixRoom room, CancellationToken ct)
     {
+        Console.WriteLine($"[MainModel] SelectRoom: {room.Name} ({room.Id}), tenant={_currentTenantId}");
         await SelectedRoom.UpdateAsync(_ => room, ct);
 
-        var events = await GetTimelineForRoom(room.Id, ct);
-        await Timeline.UpdateAsync(_ => events, ct);
-
+        // Set up tab and ActiveTab BEFORE subscribing to timeline,
+        // so TimelineUpdated events can match on ActiveTab.RoomId
         var tab = new TabItem(room.Id, room.Name, room.Id, IsThread: false, ParentEventId: null);
 
         TabItem? activeTab = null;
@@ -258,6 +273,22 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
         }, ct);
 
         await ActiveTab.UpdateAsync(_ => tab, ct);
+
+        // Now subscribe — any TimelineUpdated events will match the ActiveTab
+        IImmutableList<TimelineEvent> events;
+        try
+        {
+            Console.WriteLine($"[MainModel] Calling GetTimelineForRoom...");
+            events = await GetTimelineForRoom(room.Id, ct);
+            Console.WriteLine($"[MainModel] Got {events.Count} timeline events");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[MainModel] GetTimelineForRoom FAILED: {ex.GetType().Name}: {ex.Message}");
+            Console.WriteLine($"[MainModel] Stack: {ex.StackTrace}");
+            events = ImmutableList<TimelineEvent>.Empty;
+        }
+        SpaceState.SetTimeline(events);
     }
 
     /// <summary>
@@ -268,7 +299,7 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
         await SelectedRoom.UpdateAsync(_ => room, ct);
 
         var events = await DataService.GetTimelineEvents(room.Id, ct);
-        await Timeline.UpdateAsync(_ => events, ct);
+        SpaceState.SetTimeline(events);
 
         var tab = new TabItem(room.Id, room.Name, room.Id, IsThread: false, ParentEventId: null);
         await OpenTabs.UpdateAsync(tabs =>
@@ -307,21 +338,20 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
         await OpenTabs.UpdateAsync(tabs =>
         {
             if (tabs.Any(t => t.Id == tabId)) return tabs;
-            // Remove any existing thread tabs (single thread at a time in narrow mode)
             var withoutThreads = tabs.Where(t => !t.IsThread).ToImmutableList();
             return withoutThreads.Add(tab);
         }, ct);
         await ActiveTab.UpdateAsync(_ => tab, ct);
 
         var msgs = await DataService.GetThreadMessages(threadRoot.Id, ct);
-        await Timeline.UpdateAsync(_ => msgs, ct);
+        SpaceState.SetTimeline(msgs);
     }
 
     public async ValueTask SwitchTab(TabItem tab, CancellationToken ct)
     {
         await ActiveTab.UpdateAsync(_ => tab, ct);
         var events = await GetTimelineForRoom(tab.RoomId, ct);
-        await Timeline.UpdateAsync(_ => events, ct);
+        SpaceState.SetTimeline(events);
     }
 
     public async ValueTask SwitchThreadTab(TabItem tab, CancellationToken ct)
@@ -359,7 +389,7 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
         else
         {
             await ActiveTab.UpdateAsync(_ => null, ct);
-            await Timeline.UpdateAsync(_ => ImmutableList<TimelineEvent>.Empty, ct);
+            SpaceState.ClearTimeline();
         }
     }
 

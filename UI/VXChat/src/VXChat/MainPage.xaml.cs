@@ -1,7 +1,9 @@
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using VXChat.Models;
+using VXChat.Presentation;
 using VXChat.Services;
 
 namespace VXChat;
@@ -24,33 +26,149 @@ public sealed partial class MainPage : Page
         this.InitializeComponent();
 
         IRoomDataProvider? matrixProvider = null;
-#if !__WASM__ && !__ANDROID__
+
+#if __ANDROID__
+        var homeserver = "http://10.0.2.2:18018"; // Android emulator → host localhost
+#else
+        var homeserver = "http://localhost:18018";
+#endif
+        SpaceState.HomeserverUrl = homeserver;
+        var username = "@tcaadmin:staging.verji.app";
+        var password = "migration-test-1234";
+#if !__WASM__
         try
         {
-            var homeserver = Environment.GetEnvironmentVariable("MATRIX_HOMESERVER") is { Length: > 0 } h
-                ? h : "http://localhost:18018";
-            var username = Environment.GetEnvironmentVariable("MATRIX_USERNAME") is { Length: > 0 } u
-                ? u : "@tcaadmin:staging.verji.app";
-            var password = Environment.GetEnvironmentVariable("MATRIX_PASSWORD") is { Length: > 0 } p
-                ? p : "migration-test-1234";
+#if __ANDROID__
+            Android.Util.Log.Info("VXChat", $"Creating MatrixBridgeService for {homeserver}");
+#endif
+            Console.WriteLine($"[VXChat] Creating MatrixBridgeService for {homeserver}");
+            homeserver = Environment.GetEnvironmentVariable("MATRIX_HOMESERVER") is { Length: > 0 } h
+                ? h : homeserver;
+            username = Environment.GetEnvironmentVariable("MATRIX_USERNAME") is { Length: > 0 } u
+                ? u : username;
+            password = Environment.GetEnvironmentVariable("MATRIX_PASSWORD") is { Length: > 0 } p
+                ? p : password;
+            SpaceState.HomeserverUrl = homeserver;
 
             matrixProvider = new MatrixBridgeService(homeserver, username, password);
+#if __ANDROID__
+            Android.Util.Log.Info("VXChat", "MatrixBridgeService created, starting init...");
+#endif
+            matrixProvider.RecoveryKeyRequired += () => PromptForRecoveryKey();
             _ = Task.Run(async () =>
             {
-                try { await matrixProvider.InitializeAsync(); }
+                try
+                {
+#if __ANDROID__
+                    Android.Util.Log.Info("VXChat", $"Matrix init starting, homeserver={homeserver}");
+#endif
+                    await matrixProvider.InitializeAsync();
+#if __ANDROID__
+                    Android.Util.Log.Info("VXChat", "Matrix init complete!");
+#endif
+                }
                 catch (Exception ex)
                 {
-                    System.Diagnostics.Debug.WriteLine($"Matrix init failed: {ex.Message}");
+#if __ANDROID__
+                    var fullMsg = ex.ToString();
+                    if (ex.InnerException is { } inner)
+                        fullMsg += $"\n--- Inner: {inner.GetType().Name}: {inner.Message}\n{inner.StackTrace}";
+                    Android.Util.Log.Error("VXChat", fullMsg);
+#endif
+                    Console.WriteLine($"[VXChat] Matrix init failed: {ex.GetType().Name}: {ex.Message}");
                 }
             });
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Matrix provider creation failed: {ex.Message}");
+#if __ANDROID__
+            Android.Util.Log.Error("VXChat", $"Matrix provider creation failed: {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
+#endif
+            Console.WriteLine($"[VXChat] Matrix provider creation failed: {ex.GetType().Name}: {ex.Message}");
+        }
+#elif __WASM__
+        try
+        {
+            Console.WriteLine("[VXChat] Creating WASM Matrix provider...");
+            matrixProvider = new WasmMatrixBridgeService(homeserver, username, password);
+            matrixProvider.RecoveryKeyRequired += () => PromptForRecoveryKey();
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    Console.WriteLine("[VXChat] Starting WASM Matrix init...");
+                    await matrixProvider.InitializeAsync();
+                    Console.WriteLine("[VXChat] WASM Matrix init complete!");
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[VXChat] WASM Matrix init failed: {ex.GetType().Name}: {ex.Message}");
+                    Console.WriteLine($"[VXChat] Stack: {ex.StackTrace}");
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[VXChat] WASM Matrix provider creation failed: {ex.Message}");
         }
 #endif
 
+        SpaceState.MatrixProvider = matrixProvider;
         this.DataContext = new BindableMainModel(new MockDataService(), new SettingsService(), matrixProvider);
+    }
+
+    private async Task<string?> PromptForRecoveryKey()
+    {
+        var tcs = new TaskCompletionSource<string?>();
+
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            try
+            {
+                var input = new TextBox
+                {
+                    PlaceholderText = "Enter your recovery key (e.g. EsTV j9hC ...)",
+                    AcceptsReturn = false,
+                    TextWrapping = TextWrapping.Wrap,
+                    FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas, monospace"),
+                    FontSize = 13
+                };
+
+                var dialog = new ContentDialog
+                {
+                    Title = "Recovery Key Required",
+                    Content = new StackPanel
+                    {
+                        Spacing = 12,
+                        Children =
+                        {
+                            new TextBlock
+                            {
+                                Text = "A key backup exists on the server. Enter your recovery key to decrypt old messages.",
+                                TextWrapping = TextWrapping.Wrap,
+                                Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+                                    Microsoft.UI.Colors.LightGray)
+                            },
+                            input
+                        }
+                    },
+                    PrimaryButtonText = "Recover",
+                    CloseButtonText = "Skip",
+                    DefaultButton = ContentDialogButton.Primary,
+                    XamlRoot = this.XamlRoot
+                };
+
+                var result = await dialog.ShowAsync();
+                tcs.TrySetResult(result == ContentDialogResult.Primary ? input.Text : null);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[VXChat] Recovery dialog error: {ex.Message}");
+                tcs.TrySetResult(null);
+            }
+        });
+
+        return await tcs.Task;
     }
 
     // --- Responsive layout ---
