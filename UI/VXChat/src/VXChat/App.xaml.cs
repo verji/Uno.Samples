@@ -29,6 +29,15 @@ public partial class App : Application
         }
 
         MainWindow.Activate();
+
+#if !__ANDROID__ && !__WASM__
+        // Set desktop window icon to Verji logo
+        try
+        {
+            MainWindow.AppWindow.SetIcon("Assets/icon-desktop.png");
+        }
+        catch { /* Icon not critical */ }
+#endif
     }
 
     void OnNavigationFailed(object sender, NavigationFailedEventArgs e)

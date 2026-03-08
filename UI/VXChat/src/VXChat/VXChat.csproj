@@ -14,11 +14,17 @@
     <UnoFeatures>
       MVUX;
     </UnoFeatures>
+    <!-- WASM: use custom index.html with favicon link -->
+    <WasmShellIndexHtmlPath Condition="'$(TargetFramework)' == 'net9.0-browserwasm'">Platforms/WebAssembly/index.html</WasmShellIndexHtmlPath>
   </PropertyGroup>
 
   <ItemGroup>
     <UnoIcon Include="Assets\icon.png" ForegroundScale="0.45" Color="#FFFFFFFF" />
     <UnoSplashScreen Include="Assets\splashscreen.png" BaseSize="128,128" Color="#FF1B1D21" />
+  </ItemGroup>
+  <!-- Desktop: copy icon for window titlebar -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net9.0-desktop'">
+    <Content Include="Assets\icon-desktop.png" CopyToOutputDirectory="PreserveNewest" Link="Assets\icon-desktop.png" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net9.0-desktop' Or '$(TargetFramework)' == 'net9.0-android'">
     <PackageReference Include="MatrixSdk.Bindings" Version="0.1.0-local" />
