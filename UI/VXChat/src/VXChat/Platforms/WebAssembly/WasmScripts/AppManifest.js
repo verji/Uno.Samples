@@ -15,6 +15,8 @@ globalThis.MatrixInterop = (function () {
     var allRoomsList = null;
     var roomCache = {};
     var roomSubscriptions = {}; // roomId -> {timeline, items, pendingResolve}
+    var roomListDirty = false;
+    var roomListPendingResolve = null;
 
     function mapTimelineItem(item, roomId) {
         var evt = item.asEvent ? item.asEvent() : null;
@@ -28,6 +30,9 @@ globalThis.MatrixInterop = (function () {
         var fileName = null;
         var fileUrl = null;
         var mediaSourceJson = null;
+        var threadId = null;
+        var threadReplyCount = 0;
+        var threadLastReply = null;
         var tag = content.tag || '';
 
         if (tag === 'RoomMembership' || tag === 'State' || tag === 'CallInvite') {
@@ -83,6 +88,21 @@ globalThis.MatrixInterop = (function () {
             }
         } catch (e) {
             body = '[event: ' + e.message + ']';
+        }
+
+        // Extract thread info from MsgLike content
+        if (tag === 'MsgLike') {
+            try {
+                var msgLikeContent = (content.inner || {}).content || {};
+                threadId = msgLikeContent.threadRoot || null;
+                if (msgLikeContent.threadSummary) {
+                    try {
+                        threadReplyCount = Number(msgLikeContent.threadSummary.numReplies()) || 0;
+                    } catch (_) {
+                        threadReplyCount = Number(msgLikeContent.threadSummary.numReplies) || 0;
+                    }
+                }
+            } catch (_) { }
         }
 
         if (!body) body = '[event]';
@@ -144,7 +164,10 @@ globalThis.MatrixInterop = (function () {
             content: body,
             fileName: fileName,
             fileUrl: fileUrl,
-            mediaSourceJson: mediaSourceJson
+            mediaSourceJson: mediaSourceJson,
+            threadId: threadId,
+            threadReplyCount: threadReplyCount,
+            threadLastReply: threadLastReply
         };
     }
 
@@ -260,6 +283,25 @@ globalThis.MatrixInterop = (function () {
                 allRoomsList = roomList;
                 console.log('[MatrixInterop] Got allRooms list');
 
+                // Set up entries listener to detect when rooms arrive via sliding sync
+                try {
+                    var listener = {
+                        onUpdate: function (roomEntriesUpdate) {
+                            console.log('[MatrixInterop] Room list entries update received');
+                            roomListDirty = true;
+                            if (roomListPendingResolve) {
+                                roomListPendingResolve('true');
+                                roomListPendingResolve = null;
+                            }
+                        }
+                    };
+                    var entriesStream = allRoomsList.entriesWithDynamicAdapters(200, listener);
+                    console.log('[MatrixInterop] Room list entries listener set up');
+                } catch (e) {
+                    console.warn('[MatrixInterop] Could not set up entries listener:', e.message);
+                    // Fallback: poll-based approach via delayed re-fetches from C#
+                }
+
                 // Start sync — the RoomListService is already configured
                 return syncService.start();
             }).then(function () {
@@ -324,6 +366,17 @@ globalThis.MatrixInterop = (function () {
             }
         },
 
+        // C# awaits this. Resolves when room list entries change (new rooms arrive via sliding sync).
+        waitForRoomListUpdate: function () {
+            if (roomListDirty) {
+                roomListDirty = false;
+                return Promise.resolve('true');
+            }
+            return new Promise(function (resolve) {
+                roomListPendingResolve = resolve;
+            });
+        },
+
         // Subscribe to a room's timeline. Sets up the Rust SDK listener.
         // Returns a Promise that resolves with the initial timeline snapshot.
         subscribeToRoom: function (roomId) {
@@ -340,7 +393,22 @@ globalThis.MatrixInterop = (function () {
 
             console.log('[MatrixInterop] Subscribing to room:', roomId);
 
-            return room.timeline().then(function (timeline) {
+            // Tell sliding sync to deliver full data for this room
+            // (allRooms() only sets timeline_limit(1) for previews)
+            var subscribePromise = Promise.resolve();
+            if (roomListService) {
+                try {
+                    subscribePromise = roomListService.subscribeToRooms([roomId]).catch(function (e) {
+                        console.warn('[MatrixInterop] subscribeToRooms failed:', e.message);
+                    });
+                } catch (e) {
+                    console.warn('[MatrixInterop] subscribeToRooms sync error:', e.message);
+                }
+            }
+
+            return subscribePromise.then(function () {
+                return room.timeline();
+            }).then(function (timeline) {
                 var sub = {
                     timeline: timeline,
                     items: [],
@@ -415,28 +483,26 @@ globalThis.MatrixInterop = (function () {
 
                     roomSubscriptions[roomId] = sub;
 
-                    // Load history from event cache (IndexedDB) / network.
-                    return timeline.paginateBackwards(20).then(function (hitStart) {
-                        console.log('[MatrixInterop] paginateBackwards: hitStart=', hitStart,
-                            'items:', sub.items.length);
-                    }).catch(function (e) {
-                        console.warn('[MatrixInterop] paginateBackwards error:', e.message);
-                    }).then(function () {
-                        // paginateBackwards completes but diffs arrive via a spawned task.
-                        // If items didn't grow, wait for the listener to receive them.
-                        if (sub.items.length <= itemsAfterReset) {
-                            console.log('[MatrixInterop] Waiting for diffs from paginate...');
-                            return new Promise(function (resolve) {
-                                var timeout = setTimeout(function () {
-                                    sub.initialLoadResolve = null;
-                                    resolve();
-                                }, 2000);
-                                sub.initialLoadResolve = function () {
-                                    clearTimeout(timeout);
-                                    resolve();
-                                };
+                    // Paginate backwards until we hit the start or have ~50 messages.
+                    // WASM SDK returns partial batches per call, so we must loop.
+                    function paginate(attempt) {
+                        var countBefore = sub.items.length;
+                        return timeline.paginateBackwards(50).then(function (hitStart) {
+                            console.log('[MatrixInterop] paginateBackwards[' + attempt + ']: hitStart=', hitStart, 'items:', sub.items.length);
+                            if (hitStart || sub.items.length >= 60 || attempt >= 3) return;
+                            // Wait for diffs to arrive, then paginate again
+                            return new Promise(function (r) { setTimeout(r, 200); }).then(function () {
+                                // Stop if no new items arrived (avoid infinite loop)
+                                if (sub.items.length === countBefore) return;
+                                return paginate(attempt + 1);
                             });
-                        }
+                        }).catch(function (e) {
+                            console.warn('[MatrixInterop] paginateBackwards error:', e.message);
+                        });
+                    }
+                    return paginate(0).then(function () {
+                        // Final settle delay for last batch of diffs
+                        return new Promise(function (r) { setTimeout(r, 300); });
                     });
                 }).then(function () {
                     sub.dirty = false;

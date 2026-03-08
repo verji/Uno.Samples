@@ -25,12 +25,15 @@ public sealed class MatrixBridgeService : IRoomDataProvider
     private TaskHandle? _roomListEntriesHandle;
     private RoomListDynamicEntriesController? _roomListController;
     private TaskHandle? _timelineListenerHandle;
+    private TimelineCollector? _activeCollector;
     private string? _subscribedRoomId;
+    private string? _activeThreadRootId;
     private readonly ConcurrentDictionary<string, RoomSnapshot> _roomState = new();
     private System.Threading.Timer? _debounceTimer;
 
     public event Action<IImmutableList<MatrixRoom>>? RoomListChanged;
     public event Action<string, IImmutableList<AppTimelineEvent>>? TimelineUpdated;
+    public event Action<string, string, IImmutableList<AppTimelineEvent>>? ThreadTimelineUpdated;
     public event Func<Task<string?>>? RecoveryKeyRequired;
 
     public MatrixBridgeService(string homeserverUrl, string username, string password)
@@ -56,6 +59,7 @@ public sealed class MatrixBridgeService : IRoomDataProvider
             .SlidingSyncVersionBuilder(SlidingSyncVersionBuilder.DiscoverNative)
             .AutoEnableBackups(true)
             .AutoEnableCrossSigning(true)
+            .ThreadsEnabled(true, false)
             .Build();
 
         // Login or restore session
@@ -116,6 +120,7 @@ public sealed class MatrixBridgeService : IRoomDataProvider
             await loadingWaiter.WaitForLoaded(TimeSpan.FromSeconds(30));
 
         // Snapshot all joined rooms and subscribe to updates
+        Log("Initial room snapshot...");
         SnapshotAndSubscribeRooms();
 
         // Listen for new rooms arriving via sync (sliding sync delivers incrementally)
@@ -123,22 +128,38 @@ public sealed class MatrixBridgeService : IRoomDataProvider
         var entriesResult = _allRooms.EntriesWithDynamicAdapters(200, entriesListener);
         _roomListEntriesHandle = entriesResult.EntriesStream();
         _roomListController = entriesResult.Controller();
+
+        // Delayed re-snapshot: sliding sync may deliver rooms after initial load
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(3000);
+            var before = _roomState.Count;
+            SnapshotAndSubscribeRooms();
+            var after = _roomState.Count;
+            Log($"Delayed re-snapshot: {before} → {after} rooms");
+            if (after != before)
+                NotifyRoomListChanged();
+        });
     }
 
     private void SnapshotAndSubscribeRooms()
     {
         if (_client is null) return;
-        foreach (var room in _client.Rooms())
+        var allRooms = _client.Rooms();
+        int total = allRooms.Count(), joined = 0, newRooms = 0, spaces = 0;
+        foreach (var room in allRooms)
         {
             if (room.Membership() != Membership.Joined) continue;
+            joined++;
             try
             {
                 var roomId = room.Id();
                 if (_roomState.ContainsKey(roomId)) continue; // already tracked
 
                 var info = room.RoomInfo().GetAwaiter().GetResult();
-                if (info.IsSpace) continue;
+                if (info.IsSpace) { spaces++; continue; }
 
+                newRooms++;
                 _roomState[info.Id] = SnapshotRoom(info);
                 var listener = new RoomUpdateListener(info.Id, this);
                 var handle = room.SubscribeToRoomInfoUpdates(listener);
@@ -146,6 +167,7 @@ public sealed class MatrixBridgeService : IRoomDataProvider
             }
             catch { }
         }
+        Log($"SnapshotAndSubscribeRooms: total={total}, joined={joined}, newRooms={newRooms}, spaces={spaces}, tracked={_roomState.Count}");
     }
 
     private async Task SetupEncryptionRecovery()
@@ -212,6 +234,7 @@ public sealed class MatrixBridgeService : IRoomDataProvider
                 r.RoomId, r.Name, r.AvatarInitial, r.AvatarColor,
                 r.UnreadCount, HomeSpace.Id, r.IsDirect))
             .ToImmutableList();
+        Log($"GetRoomsAsync: _roomState={_roomState.Count}, returning={rooms.Count}");
 
         return Task.FromResult<IImmutableList<MatrixRoom>>(rooms);
     }
@@ -233,15 +256,37 @@ public sealed class MatrixBridgeService : IRoomDataProvider
             var timeline = await room.Timeline();
 
             // Collect initial items and keep listening for updates (decryption, new messages)
-            var collector = new TimelineCollector(roomId, events => TimelineUpdated?.Invoke(roomId, events));
+            var collector = new TimelineCollector(roomId, events =>
+            {
+                TimelineUpdated?.Invoke(roomId, events);
+
+                // If a thread is being viewed, also forward filtered thread updates
+                if (_activeThreadRootId is { } threadId)
+                {
+                    var threadEvents = FilterThreadEvents(events, threadId);
+                    ThreadTimelineUpdated?.Invoke(roomId, threadId, threadEvents);
+                }
+            });
+            _activeCollector = collector;
             _timelineListenerHandle = await timeline.AddListener(collector);
 
-            // Paginate backwards to get some history
-            try { await timeline.PaginateBackwards(50); }
-            catch { /* may fail if no more history */ }
+            // Paginate backwards to get history — SDK may return partial batches
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                var countBefore = collector.ItemCount;
+                try
+                {
+                    var hitStart = await timeline.PaginateBackwards(50);
+                    Log($"PaginateBackwards[{attempt}]: hitStart={hitStart}, items={collector.ItemCount}");
+                    if (hitStart || collector.ItemCount >= 60) break;
+                }
+                catch { break; }
+                await Task.Delay(200, ct);
+                if (collector.ItemCount == countBefore) break; // no new items
+            }
 
-            // Give a moment for initial diffs to arrive
-            await Task.Delay(500, ct);
+            // Final settle delay for last batch of diffs
+            await Task.Delay(300, ct);
 
             return collector.BuildEvents(roomId);
         }
@@ -250,6 +295,29 @@ public sealed class MatrixBridgeService : IRoomDataProvider
             System.Diagnostics.Debug.WriteLine($"[VXChat] GetTimelineEvents failed for {roomId}: {ex.Message}");
             return ImmutableList<AppTimelineEvent>.Empty;
         }
+    }
+
+    public Task<IImmutableList<AppTimelineEvent>> GetThreadMessagesAsync(string roomId, string threadRootEventId, CancellationToken ct)
+    {
+        _activeThreadRootId = threadRootEventId;
+
+        if (_activeCollector is null || _subscribedRoomId != roomId)
+            return Task.FromResult<IImmutableList<AppTimelineEvent>>(ImmutableList<AppTimelineEvent>.Empty);
+
+        var allEvents = _activeCollector.BuildEvents(roomId);
+        var threadEvents = FilterThreadEvents(allEvents, threadRootEventId);
+        return Task.FromResult(threadEvents);
+    }
+
+    private static IImmutableList<AppTimelineEvent> FilterThreadEvents(IImmutableList<AppTimelineEvent> allEvents, string threadRootEventId)
+    {
+        return allEvents
+            .Where(e => e.Id == threadRootEventId || e.ThreadId == threadRootEventId)
+            .OrderBy(e => e.Timestamp)
+            .Select(e => e.Id == threadRootEventId
+                ? e with { ThreadReplyCount = 0, ThreadLastReply = null }  // Hide thread indicator on root inside thread view
+                : e)
+            .ToImmutableList();
     }
 
     private static AppTimelineEvent? MapTimelineItem(TimelineItem item, string roomId)
@@ -374,6 +442,8 @@ public sealed class MatrixBridgeService : IRoomDataProvider
         private readonly Action<IImmutableList<AppTimelineEvent>>? _onUpdate;
         private bool _initialLoadComplete;
 
+        public int ItemCount { get { lock (_lock) return _items.Count; } }
+
         public TimelineCollector(string roomId, Action<IImmutableList<AppTimelineEvent>>? onUpdate)
         {
             _roomId = roomId;
@@ -454,17 +524,21 @@ public sealed class MatrixBridgeService : IRoomDataProvider
     {
         if (info.IsSpace) return;
         _roomState[roomId] = SnapshotRoom(info);
-        DebouncedNotify();
+        // Room info updates (unread counts, typing, etc.) update the snapshot but
+        // do NOT trigger a full list replacement — that causes ListView to reset
+        // scroll position and flicker. Only structural changes (room added/removed)
+        // trigger RoomListChanged.
     }
 
-    private void DebouncedNotify()
+    private void NotifyRoomListChanged()
     {
         _debounceTimer?.Dispose();
         _debounceTimer = new System.Threading.Timer(_ =>
         {
             var rooms = GetRoomsAsync(CancellationToken.None).Result;
+            Log($"NotifyRoomListChanged: firing with {rooms.Count} rooms");
             RoomListChanged?.Invoke(rooms);
-        }, null, 200, Timeout.Infinite);
+        }, null, 500, Timeout.Infinite);
     }
 
     private static RoomSnapshot SnapshotRoom(RoomInfo info)
@@ -574,6 +648,15 @@ public sealed class MatrixBridgeService : IRoomDataProvider
         _client?.Dispose();
     }
 
+    private static void Log(string message)
+    {
+#if __ANDROID__
+        Android.Util.Log.Info("VXChat", message);
+#else
+        System.Diagnostics.Debug.WriteLine($"[VXChat] {message}");
+#endif
+    }
+
     private record RoomSnapshot(string RoomId, string Name, string AvatarInitial, string AvatarColor, int UnreadCount, bool IsDirect);
 
     private record SavedSession(
@@ -621,9 +704,12 @@ public sealed class MatrixBridgeService : IRoomDataProvider
 
         public void OnUpdate(RoomListEntriesUpdate[] roomEntriesUpdate)
         {
-            // New rooms arrived — snapshot any we haven't seen yet
+            var beforeCount = _service._roomState.Count;
             _service.SnapshotAndSubscribeRooms();
-            _service.DebouncedNotify();
+            var afterCount = _service._roomState.Count;
+            Log($"RoomEntriesChangeListener.OnUpdate: {roomEntriesUpdate.Length} updates, rooms {beforeCount} → {afterCount}");
+            // Always notify — entries listener fires infrequently (structural changes only)
+            _service.NotifyRoomListChanged();
         }
     }
 

@@ -38,6 +38,13 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
         return await DataService.GetTimelineEvents(roomId, ct);
     }
 
+    private async ValueTask<IImmutableList<TimelineEvent>> GetThreadMessagesForRoom(string roomId, string threadRootEventId, CancellationToken ct)
+    {
+        if (_currentTenantId == HomeSpace.Id && MatrixProvider is not null)
+            return await MatrixProvider.GetThreadMessagesAsync(roomId, threadRootEventId, ct);
+        return await DataService.GetThreadMessages(threadRootEventId, ct);
+    }
+
     private void EnsureInitialized()
     {
         if (_initialized) return;
@@ -48,6 +55,7 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
         {
             MatrixProvider.RoomListChanged += rooms =>
             {
+                Console.WriteLine($"[MainModel] RoomListChanged: {rooms.Count} rooms, currentTenant={_currentTenantId}");
                 if (_currentTenantId == HomeSpace.Id)
                     _ = Rooms.UpdateAsync(_ => rooms, CancellationToken.None);
             };
@@ -70,6 +78,20 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
                             Console.WriteLine($"[MainModel] Timeline update: {currentCount} → {events.Count} events");
                             SpaceState.SetTimeline(events);
                         }
+                    }
+                    return tab;
+                }, CancellationToken.None);
+            };
+
+            // Subscribe to live thread timeline updates
+            MatrixProvider.ThreadTimelineUpdated += (roomId, threadRootId, threadEvents) =>
+            {
+                _ = ActiveThreadTab.UpdateAsync(tab =>
+                {
+                    if (tab?.ParentEventId == threadRootId && tab.RoomId == roomId)
+                    {
+                        Console.WriteLine($"[MainModel] Thread update for {threadRootId}: {threadEvents.Count} events");
+                        _ = ThreadTimeline.UpdateAsync(_ => threadEvents, CancellationToken.None);
                     }
                     return tab;
                 }, CancellationToken.None);
@@ -126,6 +148,7 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
             rooms = await MatrixProvider.GetRoomsAsync(ct);
         else
             rooms = await DataService.GetRoomsForSpace(tenantId, ct);
+        Console.WriteLine($"[MainModel] SelectSpace: tenantId={tenantId}, rooms from provider={rooms.Count}");
         await Rooms.UpdateAsync(_ => rooms, ct);
 
         // Restore saved layout for the target tenant (or empty if none)
@@ -157,9 +180,9 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
             }
 
             // Reload thread timeline for active thread tab
-            if (saved.ActiveThreadTab is { ParentEventId: { } parentId })
+            if (saved.ActiveThreadTab is { ParentEventId: { } parentId, RoomId: { } threadRoomId })
             {
-                var msgs = await DataService.GetThreadMessages(parentId, ct);
+                var msgs = await GetThreadMessagesForRoom(threadRoomId, parentId, ct);
                 await ThreadTimeline.UpdateAsync(_ => msgs, ct);
             }
             else
@@ -309,6 +332,7 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
 
     public async ValueTask OpenThread(TimelineEvent threadRoot, CancellationToken ct)
     {
+        Console.WriteLine($"[MainModel] OpenThread: rootId={threadRoot.Id}, roomId={threadRoot.RoomId}, threadId={threadRoot.ThreadId}, replyCount={threadRoot.ThreadReplyCount}");
         var tabId = $"thread-{threadRoot.Id}";
         var title = threadRoot.Content.Length > 25
             ? threadRoot.Content[..25] + "..."
@@ -319,7 +343,8 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
             tabs.Any(t => t.Id == tabId) ? tabs : tabs.Add(tab), ct);
         await ActiveThreadTab.UpdateAsync(_ => tab, ct);
 
-        var msgs = await DataService.GetThreadMessages(threadRoot.Id, ct);
+        var msgs = await GetThreadMessagesForRoom(threadRoot.RoomId, threadRoot.Id, ct);
+        Console.WriteLine($"[MainModel] OpenThread: got {msgs.Count} thread messages");
         await ThreadTimeline.UpdateAsync(_ => msgs, ct);
     }
 
@@ -328,6 +353,7 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
     /// </summary>
     public async ValueTask OpenThreadAsTab(TimelineEvent threadRoot, CancellationToken ct)
     {
+        Console.WriteLine($"[MainModel] OpenThreadAsTab: rootId={threadRoot.Id}, roomId={threadRoot.RoomId}, threadId={threadRoot.ThreadId}, replyCount={threadRoot.ThreadReplyCount}");
         var tabId = $"thread-{threadRoot.Id}";
         var title = threadRoot.Content.Length > 25
             ? threadRoot.Content[..25] + "..."
@@ -343,7 +369,8 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
         }, ct);
         await ActiveTab.UpdateAsync(_ => tab, ct);
 
-        var msgs = await DataService.GetThreadMessages(threadRoot.Id, ct);
+        var msgs = await GetThreadMessagesForRoom(threadRoot.RoomId, threadRoot.Id, ct);
+        Console.WriteLine($"[MainModel] OpenThreadAsTab: got {msgs.Count} thread messages");
         SpaceState.SetTimeline(msgs);
     }
 
@@ -359,7 +386,7 @@ public partial record MainModel(IMockDataService DataService, SettingsService Se
         await ActiveThreadTab.UpdateAsync(_ => tab, ct);
         if (tab.ParentEventId is not null)
         {
-            var msgs = await DataService.GetThreadMessages(tab.ParentEventId, ct);
+            var msgs = await GetThreadMessagesForRoom(tab.RoomId, tab.ParentEventId, ct);
             await ThreadTimeline.UpdateAsync(_ => msgs, ct);
         }
     }

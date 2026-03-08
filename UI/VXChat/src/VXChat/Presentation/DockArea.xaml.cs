@@ -53,7 +53,44 @@ public sealed partial class DockArea : UserControl
             {
                 if (e.PropertyName == nameof(BindableMainModel.SelectedSpace))
                     OnSpaceChanged(model);
+                if (e.PropertyName == nameof(BindableMainModel.ActiveTab))
+                    UpdateHeaderVisibility(model);
             };
+        }
+    }
+
+    private void UpdateHeaderVisibility(BindableMainModel model)
+    {
+        // Only show thread header when threads open in the main area (narrow/mobile layout).
+        // On wide desktop/wasm, threads open in the right dock — room header stays.
+        if (_threadDockAllowed)
+        {
+            RoomHeader.Visibility = Visibility.Visible;
+            ThreadHeader.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var activeTab = model.ActiveTab;
+        bool isThread = false;
+        string? threadTitle = null;
+        try
+        {
+            isThread = activeTab is not null && (bool)(activeTab as dynamic).IsThread;
+            if (isThread)
+                threadTitle = (string?)(activeTab as dynamic).Title;
+        }
+        catch { }
+
+        if (isThread)
+        {
+            RoomHeader.Visibility = Visibility.Collapsed;
+            ThreadHeader.Visibility = Visibility.Visible;
+            ThreadHeaderTitle.Text = threadTitle ?? "";
+        }
+        else
+        {
+            RoomHeader.Visibility = Visibility.Visible;
+            ThreadHeader.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -110,6 +147,10 @@ public sealed partial class DockArea : UserControl
         _threadDockAllowed = allowed;
         if (!allowed && _rightDockVisible)
             HideRightDock();
+
+        // Re-evaluate header visibility when layout mode changes
+        if (DataContext is BindableMainModel model)
+            UpdateHeaderVisibility(model);
     }
 
     public void SetSingleTabMode(bool singleTab)
@@ -268,6 +309,12 @@ public sealed partial class DockArea : UserControl
         var tab = (btn.Tag as TabItem) ?? (btn.DataContext as TabItem);
         if (tab is not null)
             model.CloseTab.Execute(tab);
+    }
+
+    private void OnThreadBackClicked(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is BindableMainModel model)
+            model.CloseActiveThreadTab.Execute(null);
     }
 
     private void OnThreadHyperlinkClicked(object sender, RoutedEventArgs e)

@@ -12,6 +12,7 @@ public sealed class WasmMatrixBridgeService : IRoomDataProvider
     private readonly string _password;
     private string? _subscribedRoomId;
     private CancellationTokenSource? _updateLoopCts;
+    private CancellationTokenSource? _roomListLoopCts;
 
     public event Action<IImmutableList<MatrixRoom>>? RoomListChanged;
     public event Func<Task<string?>>? RecoveryKeyRequired;
@@ -33,6 +34,44 @@ public sealed class WasmMatrixBridgeService : IRoomDataProvider
         Console.WriteLine($"[VXChat-WASM] Initialize: {result}");
 
         await SetupEncryptionRecovery();
+        StartRoomListUpdateLoop();
+    }
+
+    private void StartRoomListUpdateLoop()
+    {
+        _roomListLoopCts?.Cancel();
+        _roomListLoopCts = new CancellationTokenSource();
+        var ct = _roomListLoopCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    var result = await WebAssemblyRuntime.InvokeAsync(
+                        "MatrixInterop.waitForRoomListUpdate()");
+
+                    if (ct.IsCancellationRequested) break;
+
+                    if (result == "true")
+                    {
+                        // Small delay to let sliding sync deliver more rooms in batch
+                        await Task.Delay(500, ct);
+
+                        var rooms = await GetRoomsAsync(ct);
+                        Console.WriteLine($"[VXChat-WASM] Room list updated: {rooms.Count} rooms");
+                        RoomListChanged?.Invoke(rooms);
+                    }
+                }
+                catch (TaskCanceledException) { break; }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[VXChat-WASM] Room list loop error: {ex.Message}");
+                    await Task.Delay(3000, ct);
+                }
+            }
+        }, ct);
     }
 
     private async Task SetupEncryptionRecovery()
@@ -124,6 +163,8 @@ public sealed class WasmMatrixBridgeService : IRoomDataProvider
         var json = await WebAssemblyRuntime.InvokeAsync(
             $"MatrixInterop.subscribeToRoom('{EscapeJs(roomId)}')");
         var initialEvents = DeserializeEvents(json);
+        _lastTimelineSnapshot = initialEvents;
+        _lastTimelineRoomId = roomId;
         Console.WriteLine($"[VXChat-WASM] Subscribed to {roomId}: {initialEvents.Count} initial events");
         var initialCount = initialEvents.Count;
 
@@ -173,6 +214,7 @@ public sealed class WasmMatrixBridgeService : IRoomDataProvider
                     }
 
                     var events = DeserializeEvents(updateJson);
+                    _lastTimelineSnapshot = events;
                     Console.WriteLine($"[VXChat-WASM] Timeline update for {roomId}: {events.Count} events");
 
                     TimelineUpdated?.Invoke(roomId, events);
@@ -197,6 +239,27 @@ public sealed class WasmMatrixBridgeService : IRoomDataProvider
     /// The MainModel can subscribe to this to update the ListState.
     /// </summary>
     public event Action<string, IImmutableList<TimelineEvent>>? TimelineUpdated;
+    public event Action<string, string, IImmutableList<TimelineEvent>>? ThreadTimelineUpdated;
+
+    // Cache the latest timeline snapshot per room so thread filtering works
+    private IImmutableList<TimelineEvent> _lastTimelineSnapshot = ImmutableList<TimelineEvent>.Empty;
+    private string? _lastTimelineRoomId;
+
+    public Task<IImmutableList<TimelineEvent>> GetThreadMessagesAsync(string roomId, string threadRootEventId, CancellationToken ct)
+    {
+        // Filter from the latest timeline snapshot for this room
+        if (_lastTimelineRoomId != roomId || _lastTimelineSnapshot.Count == 0)
+            return Task.FromResult<IImmutableList<TimelineEvent>>(ImmutableList<TimelineEvent>.Empty);
+
+        var threadEvents = _lastTimelineSnapshot
+            .Where(e => e.Id == threadRootEventId || e.ThreadId == threadRootEventId)
+            .OrderBy(e => e.Timestamp)
+            .Select(e => e.Id == threadRootEventId
+                ? e with { ThreadReplyCount = 0, ThreadLastReply = null }
+                : e)
+            .ToImmutableList();
+        return Task.FromResult<IImmutableList<TimelineEvent>>(threadEvents);
+    }
 
     private static IImmutableList<TimelineEvent> DeserializeEvents(string? json)
     {
@@ -219,7 +282,7 @@ public sealed class WasmMatrixBridgeService : IRoomDataProvider
         return new TimelineEvent(
             d.id, d.roomId, d.senderId, d.senderName, d.senderInitial, d.senderColor,
             DateTimeOffset.FromUnixTimeMilliseconds(d.timestamp), evtType,
-            d.content, null, 0, null, d.fileName, d.fileUrl, d.mediaSourceJson);
+            d.content, d.threadId, d.threadReplyCount, d.threadLastReply, d.fileName, d.fileUrl, d.mediaSourceJson);
     }
 
     public async Task<string?> DownloadMediaToFileAsync(string mediaSourceJson, string? fileName)
@@ -242,6 +305,7 @@ public sealed class WasmMatrixBridgeService : IRoomDataProvider
 
     public ValueTask DisposeAsync()
     {
+        _roomListLoopCts?.Cancel();
         _updateLoopCts?.Cancel();
         if (_subscribedRoomId is not null)
         {
@@ -258,6 +322,7 @@ public sealed class WasmMatrixBridgeService : IRoomDataProvider
     [Uno.Extensions.Equality.ImplicitKeys(IsEnabled = false)]
     private record WasmTimelineDto(string id, string roomId, string senderId, string senderName,
         string senderInitial, string senderColor, long timestamp, string eventType,
-        string content, string? fileName, string? fileUrl, string? mediaSourceJson);
+        string content, string? fileName, string? fileUrl, string? mediaSourceJson,
+        string? threadId = null, int threadReplyCount = 0, string? threadLastReply = null);
 }
 #endif
