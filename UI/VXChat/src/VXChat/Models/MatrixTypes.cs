@@ -1,9 +1,12 @@
+using Microsoft.UI.Xaml.Data;
+
 namespace VXChat.Models;
 
 /// <summary>
 /// Recursive space tree node. Top-level nodes are tenant-spaces.
 /// Any node can have child spaces and rooms.
 /// </summary>
+[Bindable]
 public partial record SpaceNode(
     string Id,
     string Name,
@@ -14,6 +17,7 @@ public partial record SpaceNode(
     IImmutableList<MatrixRoom> Rooms
 );
 
+[Bindable]
 public partial record MatrixRoom(
     string Id,
     string Name,
@@ -24,6 +28,7 @@ public partial record MatrixRoom(
     bool IsDirect
 );
 
+[Bindable]
 public partial record TimelineEvent(
     string Id,
     string RoomId,

@@ -10,15 +10,15 @@ LOGFILE="$SCRIPT_DIR/.vxchat-server.log"
 
 do_build() {
     echo "Building..."
-    cd "$SCRIPT_DIR/../.." || exit 1
-    dotnet build "$PROJECT" -f net8.0-browserwasm -p:TargetFrameworks=net8.0-browserwasm 2>&1 | tail -5
+    cd "$SCRIPT_DIR/src" || exit 1
+    dotnet build "$PROJECT" -f net9.0-browserwasm -p:TargetFrameworks=net9.0-browserwasm 2>&1 | tail -5
     if [ $? -ne 0 ]; then
         echo "Build failed"
         return 1
     fi
 
     # Copy matrix-sdk to dist
-    DIST=$(ls -d "$SRC_DIR/bin/Debug/net8.0-browserwasm/dist/package_"* 2>/dev/null | head -1)
+    DIST=$(ls -d "$SRC_DIR/bin/Debug/net9.0-browserwasm/dist/package_"* 2>/dev/null | head -1)
     if [ -n "$DIST" ]; then
         cp -r "$SRC_DIR/Platforms/WebAssembly/wwwroot/matrix-sdk/" "$DIST/"
         echo "Copied matrix-sdk to $DIST"
@@ -38,8 +38,8 @@ do_start() {
     do_build || return 1
 
     echo "Starting VXChat WASM server..."
-    cd "$SCRIPT_DIR/../.." || exit 1
-    dotnet run --project "$PROJECT" -f net8.0-browserwasm -p:TargetFrameworks=net8.0-browserwasm --no-build > "$LOGFILE" 2>&1 &
+    cd "$SCRIPT_DIR/src" || exit 1
+    ASPNETCORE_URLS=http://localhost:5000 dotnet run --project "$PROJECT" -f net9.0-browserwasm -p:TargetFrameworks=net9.0-browserwasm --no-build > "$LOGFILE" 2>&1 &
     local pid=$!
     echo "$pid" > "$PIDFILE"
     echo "Started VXChat server (PID $pid)"

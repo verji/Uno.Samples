@@ -34,6 +34,10 @@
         <presentation:RoomListPanel x:Name="RoomListPanelControl" Grid.Column="2" />
         <presentation:DockArea Grid.Column="3" x:Name="DockAreaControl" />
 
+        <!-- WebView overlay (replaces room list + dock area) -->
+        <WebView2 x:Name="WebViewControl" Grid.Column="2" Grid.ColumnSpan="2"
+                  Visibility="Collapsed" />
+
         <!-- Narrow mode: back button overlay (top-left) -->
         <Button x:Name="BackButton" Grid.Column="0" Grid.ColumnSpan="4"
                 HorizontalAlignment="Left" VerticalAlignment="Top"

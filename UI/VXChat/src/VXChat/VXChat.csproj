@@ -1,6 +1,6 @@
 <Project Sdk="Uno.Sdk">
   <PropertyGroup>
-    <TargetFrameworks>net8.0-android;net8.0-browserwasm;net8.0-desktop</TargetFrameworks>
+    <TargetFrameworks>net9.0-android;net9.0-browserwasm;net9.0-desktop</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <UnoSingleProject>true</UnoSingleProject>
     <ApplicationTitle>VXChat</ApplicationTitle>
@@ -15,12 +15,21 @@
       MVUX;
     </UnoFeatures>
   </PropertyGroup>
-  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0-desktop' Or '$(TargetFramework)' == 'net8.0-android'">
+
+  <ItemGroup>
+    <UnoIcon Include="Assets\icon.png" ForegroundScale="0.45" Color="#FFFFFFFF" />
+    <UnoSplashScreen Include="Assets\splashscreen.png" BaseSize="128,128" Color="#FF1B1D21" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net9.0-desktop' Or '$(TargetFramework)' == 'net9.0-android'">
     <PackageReference Include="MatrixSdk.Bindings" Version="0.1.0-local" />
+  </ItemGroup>
+  <!-- WebView2 runtime for desktop (Uno Skia WPF needs the Wpf assembly at runtime) -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net9.0-desktop'">
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2592.51" ExcludeAssets="compile" />
   </ItemGroup>
 
   <!-- Copy matrix-sdk WASM artifacts into dist for browserwasm builds -->
-  <Target Name="CopyMatrixSdkWasmFiles" AfterTargets="Build" Condition="'$(TargetFramework)' == 'net8.0-browserwasm'">
+  <Target Name="CopyMatrixSdkWasmFiles" AfterTargets="Build" Condition="'$(TargetFramework)' == 'net9.0-browserwasm'">
     <ItemGroup>
       <MatrixSdkFiles Include="Platforms\WebAssembly\wwwroot\matrix-sdk\**\*" />
     </ItemGroup>

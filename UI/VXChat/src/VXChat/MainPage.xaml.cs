@@ -21,9 +21,33 @@ public sealed partial class MainPage : Page
     private enum AppLayoutMode { Wide, Medium, Narrow }
     private enum NarrowPanel { Spaces, RoomList, Timeline }
 
+    /// <summary>
+    /// Static reference so Android Activity can invoke back navigation.
+    /// </summary>
+    internal static MainPage? Current { get; private set; }
+
+    /// <summary>
+    /// Returns true if back was handled (should not finish activity).
+    /// </summary>
+    internal bool TryGoBack()
+    {
+        if (_webViewVisible) { HideWebView(); return true; }
+        if (_currentMode == AppLayoutMode.Narrow && _narrowActivePanel != NarrowPanel.Spaces)
+        {
+            GoBack();
+            return true;
+        }
+        return false;
+    }
+
     public MainPage()
     {
         this.InitializeComponent();
+        Current = this;
+
+        // Handle system back button (browser back, etc.) — Android uses OnBackPressedDispatcher instead
+        var nav = Windows.UI.Core.SystemNavigationManager.GetForCurrentView();
+        nav.BackRequested += OnSystemBackRequested;
 
         IRoomDataProvider? matrixProvider = null;
 
@@ -303,10 +327,30 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private void OnSystemBackRequested(object sender, Windows.UI.Core.BackRequestedEventArgs e)
+    {
+        if (_webViewVisible)
+        {
+            HideWebView();
+            e.Handled = true;
+            return;
+        }
+
+        if (_currentMode == AppLayoutMode.Narrow && _narrowActivePanel != NarrowPanel.Spaces)
+        {
+            GoBack();
+            e.Handled = true;
+        }
+    }
+
     private void OnBackClicked(object sender, RoutedEventArgs e)
     {
         if (_currentMode != AppLayoutMode.Narrow) return;
+        GoBack();
+    }
 
+    private void GoBack()
+    {
         // If viewing a thread tab, close it and return to the room tab first
         if (_narrowActivePanel == NarrowPanel.Timeline && DataContext is BindableMainModel model)
         {
@@ -346,6 +390,88 @@ public sealed partial class MainPage : Page
         _narrowActivePanel = NarrowPanel.Timeline;
         ApplyNarrowPanel();
     }
+
+    // --- WebView ---
+
+    private bool _webViewVisible;
+
+    public void ShowWebView(string url)
+    {
+        _webViewVisible = true;
+#if __WASM__
+        // Uno's WebView2 on WASM doesn't create a real iframe — inject one directly
+        ShowWasmIframe(url);
+#else
+        WebViewControl.Source = new Uri(url);
+        WebViewControl.Visibility = Visibility.Visible;
+#endif
+        RoomListPanelControl.Visibility = Visibility.Collapsed;
+        RoomListSeparator.Visibility = Visibility.Collapsed;
+        DockAreaControl.Visibility = Visibility.Collapsed;
+    }
+
+    public void HideWebView()
+    {
+        if (!_webViewVisible) return;
+        _webViewVisible = false;
+#if __WASM__
+        HideWasmIframe();
+#else
+        WebViewControl.Visibility = Visibility.Collapsed;
+        WebViewControl.Source = new Uri("about:blank");
+#endif
+        ApplyLayoutMode(); // restore normal layout
+    }
+
+#if __WASM__
+    private void ShowWasmIframe(string url)
+    {
+        var escapedUrl = url.Replace("'", "\\'");
+        Uno.Foundation.WebAssemblyRuntime.InvokeJS($@"
+            (function() {{
+                var existing = document.getElementById('vxchat-webview-iframe');
+                if (existing) existing.remove();
+
+                var iframe = document.createElement('iframe');
+                iframe.id = 'vxchat-webview-iframe';
+                iframe.src = '{escapedUrl}';
+                iframe.credentialless = true;
+                iframe.style.cssText = 'position:fixed; top:0; right:0; bottom:0; border:none; z-index:9999; background:white;';
+
+                // Position: match columns 2+3 (room list + dock area)
+                // We'll set left offset after the spaces panel
+                var unoRoot = document.querySelector('#uno-body') || document.body;
+                unoRoot.appendChild(iframe);
+
+                // Resize to fill the right portion (after spaces panel)
+                function resizeIframe() {{
+                    // Find the spaces panel width by reading the first grid column
+                    var spacesEl = document.querySelector('[class*=""spacespanel""]');
+                    var leftOffset = spacesEl ? (spacesEl.getBoundingClientRect().right + 4) : 200;
+                    iframe.style.left = leftOffset + 'px';
+                    iframe.style.width = (window.innerWidth - leftOffset) + 'px';
+                    iframe.style.height = window.innerHeight + 'px';
+                }}
+                resizeIframe();
+                window.addEventListener('resize', resizeIframe);
+                iframe._resizeHandler = resizeIframe;
+            }})();
+        ");
+    }
+
+    private void HideWasmIframe()
+    {
+        Uno.Foundation.WebAssemblyRuntime.InvokeJS(@"
+            (function() {
+                var iframe = document.getElementById('vxchat-webview-iframe');
+                if (iframe) {
+                    if (iframe._resizeHandler) window.removeEventListener('resize', iframe._resizeHandler);
+                    iframe.remove();
+                }
+            })();
+        ");
+    }
+#endif
 
     // --- Spaces column splitter ---
 

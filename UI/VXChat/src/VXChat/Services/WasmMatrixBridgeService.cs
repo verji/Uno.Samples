@@ -5,7 +5,7 @@ using VXChat.Models;
 
 namespace VXChat.Services;
 
-public sealed class WasmMatrixBridgeService : IRoomDataProvider
+public sealed partial class WasmMatrixBridgeService : IRoomDataProvider
 {
     private readonly string _homeserverUrl;
     private readonly string _username;
@@ -26,6 +26,19 @@ public sealed class WasmMatrixBridgeService : IRoomDataProvider
 
     public async Task InitializeAsync()
     {
+        // Ensure MatrixInterop.js is loaded (Uno 6.x doesn't auto-bundle WasmScripts)
+        await WebAssemblyRuntime.InvokeAsync(
+            @"(function() {
+                if (typeof globalThis.MatrixInterop !== 'undefined') return Promise.resolve('already loaded');
+                return new Promise(function(resolve, reject) {
+                    var s = document.createElement('script');
+                    s.src = '/MatrixInterop.js';
+                    s.onload = function() { resolve('loaded'); };
+                    s.onerror = function() { reject(new Error('Failed to load MatrixInterop.js')); };
+                    document.head.appendChild(s);
+                });
+            })()");
+
         var escaped = EscapeJs(_homeserverUrl);
         var userEsc = EscapeJs(_username);
         var passEsc = EscapeJs(_password);
@@ -107,10 +120,7 @@ public sealed class WasmMatrixBridgeService : IRoomDataProvider
         }
     }
 
-    private static readonly JsonSerializerOptions _jsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true
-    };
+    private static readonly JsonSerializerOptions _jsonOptions = WasmJsonContext.Default.Options;
 
     public Task<IImmutableList<MatrixRoom>> GetRoomsAsync(CancellationToken ct)
     {
@@ -324,5 +334,10 @@ public sealed class WasmMatrixBridgeService : IRoomDataProvider
         string senderInitial, string senderColor, long timestamp, string eventType,
         string content, string? fileName, string? fileUrl, string? mediaSourceJson,
         string? threadId = null, int threadReplyCount = 0, string? threadLastReply = null);
+
+    [System.Text.Json.Serialization.JsonSerializable(typeof(List<WasmRoomDto>))]
+    [System.Text.Json.Serialization.JsonSerializable(typeof(List<WasmTimelineDto>))]
+    [System.Text.Json.Serialization.JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]
+    private partial class WasmJsonContext : System.Text.Json.Serialization.JsonSerializerContext;
 }
 #endif

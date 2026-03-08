@@ -27,4 +27,11 @@
     <SolidColorBrush x:Key="SelectedItemBackground" Color="#FF2A3040" />
     <SolidColorBrush x:Key="HoverItemBackground" Color="#FF252A30" />
 
+    <!-- ListViewItem theme resource overrides (used by ListViewItemExpanded template) -->
+    <SolidColorBrush x:Key="SystemControlHighlightListLowBrush" Color="#FF252A30" />
+    <SolidColorBrush x:Key="SystemControlHighlightListMediumBrush" Color="#FF252A30" />
+    <SolidColorBrush x:Key="SystemControlHighlightListAccentLowBrush" Color="#FF2A3040" />
+    <SolidColorBrush x:Key="SystemControlHighlightListAccentMediumBrush" Color="#FF2A3040" />
+    <SolidColorBrush x:Key="SystemControlHighlightListAccentHighBrush" Color="#FF2A3040" />
+
 </ResourceDictionary>

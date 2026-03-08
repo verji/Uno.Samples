@@ -6,6 +6,7 @@ using System.Collections.Immutable;
 
 namespace VXChat.Presentation;
 
+[Microsoft.UI.Xaml.Data.Bindable]
 public class SpaceNodeViewModel
 {
     public SpaceNode Node { get; }
@@ -125,8 +126,17 @@ public sealed partial class SpacesPanel : UserControl
             model.SelectSpace.Execute(HomeSpace.Node);
 
             if (this.FindParentMainPage() is { } mainPage)
+            {
+                mainPage.HideWebView();
                 mainPage.NavigateToRoomList();
+            }
         }
+    }
+
+    private void OnVerjiWebClicked(object sender, RoutedEventArgs e)
+    {
+        if (this.FindParentMainPage() is { } mainPage)
+            mainPage.ShowWebView("https://wid.staging.verji.app/");
     }
 
     private void OnSpaceNodeClicked(object sender, RoutedEventArgs e)
@@ -141,7 +151,10 @@ public sealed partial class SpacesPanel : UserControl
                 model.SelectSpace.Execute(topLevel);
 
                 if (this.FindParentMainPage() is { } mainPage)
+                {
+                    mainPage.HideWebView();
                     mainPage.NavigateToRoomList();
+                }
             }
         }
     }
