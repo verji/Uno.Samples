@@ -327,7 +327,7 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private void OnSystemBackRequested(object sender, Windows.UI.Core.BackRequestedEventArgs e)
+    private void OnSystemBackRequested(object? sender, Windows.UI.Core.BackRequestedEventArgs e)
     {
         if (_webViewVisible)
         {
